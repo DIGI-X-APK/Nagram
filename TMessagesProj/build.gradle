@@ -109,12 +109,17 @@ if (nativeTarget == null) nativeTarget = ""
 
 def isWindows = System.getProperties().getProperty("os.name").toUpperCase().indexOf("WINDOWS") != -1
 
+def ksFile = project.file("release.p12")
+if (!ksFile.exists()) {
+    ksFile.bytes = Base64.mimeDecoder.decode(project.file("release.p12.b64").text.trim())
+}
+
 android {
     compileSdkVersion 36
     buildToolsVersion '36.0.0'
     ndkVersion rootProject.ext.ndkVersion // 27.2.12479018
 
-    defaultConfig.applicationId = "xyz.nextalone.nagram"
+    defaultConfig.applicationId = "com.velogram.nagram100"
 
     sourceSets {
 
@@ -239,7 +244,8 @@ android {
 
     signingConfigs {
         release {
-            storeFile project.file("release.keystore")
+            storeFile project.file("release.p12")
+            storeType "PKCS12"
             storePassword keystorePwd
             keyAlias alias
             keyPassword pwd
