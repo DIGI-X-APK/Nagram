@@ -28,7 +28,7 @@
     <string name="TransparentStatusBar">Gennemsigtig statuslinje</string>
     <string name="EnableResidentNotification">Vis en resident meddelelse</string>
     <string name="DisableResidentNotification">Deaktiver residente notifikationer</string>
-    <string name="NekogramRunning">Nekogram kører</string>
+    <string name="NekogramRunning">VeloGram kører</string>
     <string name="EventType">Sidebjælke ikon sæt</string>
     <string name="ChristmasHat">Vis santa hat hver dag</string>
     <string name="ActionBarDecoration">Titel bar dekoration</string>
@@ -126,7 +126,7 @@
     <string name="disableSwipeToNextChannel">Deaktivér stryg til næste kanal</string>
     <string name="disableChoosingSticker">Send indtastning i stedet for at vælge klistermærke</string>
     <string name="disableRemoteEmojiInteractions">Deaktivér emoji interaktioner fra fjernbetjening</string>
-    <string name="enablePublicProxy">Offentlig Proxy NekoX</string>
+    <string name="enablePublicProxy">Offentlig Proxy VeloGram</string>
     <string name="autoUpdateSubInfo">Opdater fuldmagter automatisk</string>
     <string name="hideSendAsChannel">Skjul afsendelse som kanal</string>
     <string name="showSpoilersDirectly">Vis Spoiler-beskeder direkte</string>
@@ -232,7 +232,7 @@
     <string name="PassQRNewPassword">Beskyt denne QR-kode med en adgangskode</string>
     <string name="ConfirmNewPassword">Bekræft Adgangskode</string>
     <string name="PassQRAbout">Gemmer din adgangsnøgle som en krypteret QR-kode. Du kan scanne den for at logge ind på en anden enhed.</string>
-    <string name="PassQREncryption">Scan med Nagram for at logge ind.</string>
+    <string name="PassQREncryption">Scan med VeloGram for at logge ind.</string>
     <string name="InvalidPassQr">Invalid Passkey QR</string>
     <string name="PassQRPasswordTooShort">Adgangskoden skal være på mindst 8 tegn</string>
     <string name="PassQRPasswordWarning">Sikkerhedsadvarsel: Denne adgangskode er den eneste ting der beskytter din nøgle. En svag adgangskode kan være revnet offline, så mix store bogstaver, små bogstaver, tal og symboler.</string>

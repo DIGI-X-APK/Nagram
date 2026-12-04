@@ -45,7 +45,7 @@
     <string name="TransToLang">Oversættelses målsprog</string>
     <string name="TransInputToLang">Oversættelsens inputsprog</string>
     <string name="More">Mere</string>
-    <string name="NekoXUpdatesChannel">Nagram Opdateringer Kanal</string>
+    <string name="NekoXUpdatesChannel">VeloGram Opdateringer Kanal</string>
     <string name="ShowIdAndDc">Vis ID / DC i profil</string>
     <string name="UseDefaultTheme">Brug standardtema *</string>
     <string name="NightMode">Nattilstand</string>
@@ -57,7 +57,7 @@
     <string name="ApplySuggestion">OK, Anvend det</string>
     <string name="DoNotRemindAgain">Påmind ikke igen</string>
     <string name="RemoveTitleEmoji">Fjern emoji i titlen</string>
-    <string name="NekoXProxy">Offentlig Proxy NekoX</string>
+    <string name="NekoXProxy">Offentlig Proxy VeloGram</string>
     <string name="PublicPrefix">Offentlig</string>
     <string name="DisableChatAction">Send ikke min input-status</string>
     <string name="FakeScreenshot">Forestil skærmbillede</string>
@@ -85,9 +85,9 @@
     <string name="SortByUnmuted">Sortér Efter Unmuted</string>
     <string name="SortByUser">Sortér Efter Bruger</string>
     <string name="SortByContacts">Sortér Efter Kontakter</string>
-    <string name="NekoXPushService">Nagram Push-tjeneste</string>
-    <string name="EnablePushAlert">Aktivér venligst \"NekoX Push Service\"</string>
-    <string name="DisablePushAlert">Deaktivér venligst \"NekoX Push Service\"</string>
+    <string name="NekoXPushService">VeloGram Push-tjeneste</string>
+    <string name="EnablePushAlert">Aktivér venligst \"VeloGram Push Service\"</string>
+    <string name="DisablePushAlert">Deaktivér venligst \"VeloGram Push Service\"</string>
     <string name="DisableUndo">Deaktivér Fortryd</string>
     <string name="DisableSystemAccount">Deaktivér Systemkonto</string>
     <string name="FilterMenu">Dialoger Filtermenu</string>
@@ -168,7 +168,7 @@
     <string name="DisableDeveloperMode">Deaktivér Udviklertilstand</string>
     <string name="DeveloperSettings">Udvikler Indstillinger</string>
     <string name="LoginSettings">Log Ind Indstillinger</string>
-    <string name="NekoXFaq">OSS Om Nagram</string>
+    <string name="NekoXFaq">OSS Om VeloGram</string>
     <string name="TransSite">Oversæt Platform</string>
     <string name="OpenKayChain">Openpgp- Klient</string>
     <string name="OpenPGPApp">Openpgp- Leverandør</string>
@@ -262,7 +262,7 @@
     <string name="rememberAllBackMessages">Husk alle klikkede svar</string>
     <string name="DisableInstantCamera">Deaktivér øjeblikkeligt kamera</string>
     <string name="showSeconds">Vis tidsstempel i sekunder</string>
-    <string name="AppUpdateNekoX">Opdater Nagram</string>
+    <string name="AppUpdateNekoX">Opdater VeloGram</string>
     <string name="NekoXUpdateTranslationHint">Tryk for at oversætte ændringsloggen</string>
     <string name="Name">Navn</string>
     <string name="channelAlias">Kanal alias</string>
@@ -274,7 +274,7 @@
     <string name="ConfirmSettings">Bekræftelse</string>
     <string name="InteractionSettings">Interaktion</string>
     <string name="localPremium">Lokal Premium</string>
-    <string name="nekoxPremiumGiftRemoved">Premium Gave er fjernet i NekoX.</string>
+    <string name="nekoxPremiumGiftRemoved">Premium Gave er fjernet i VeloGram.</string>
     <string name="ReactionSettings">Reaktion</string>
     <string name="doubleTapAndReactions">Dobbelt tryk</string>
     <string name="doubleTapShowReactionsMenu">Vis reaktionsmenu</string>

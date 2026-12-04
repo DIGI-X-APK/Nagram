@@ -47,7 +47,7 @@
     <string name="TransToLang">Cílový jazyk překladu</string>
     <string name="TransInputToLang">Cílový jazyk překladu</string>
     <string name="More">Více</string>
-    <string name="NekoXUpdatesChannel">Kanál aktualizací Nagram</string>
+    <string name="NekoXUpdatesChannel">Kanál aktualizací VeloGram</string>
     <string name="ShowIdAndDc">Ukázat ID / DC v profilu</string>
     <string name="UseDefaultTheme">Použít výchozí motiv *</string>
     <string name="NightMode">Noční režim</string>
@@ -59,7 +59,7 @@
     <string name="ApplySuggestion">Dobře, aplikuj to</string>
     <string name="DoNotRemindAgain">Znovu nepřipomínat</string>
     <string name="RemoveTitleEmoji">Odstranit emoji v názvu</string>
-    <string name="NekoXProxy">NekoX Veřejná Proxy</string>
+    <string name="NekoXProxy">VeloGram Veřejná Proxy</string>
     <string name="PublicPrefix">Veřejné</string>
     <string name="DisableChatAction">Neposílejte můj stav vstupu</string>
     <string name="FakeScreenshot">Předstírat snímek obrazovky</string>
@@ -87,9 +87,9 @@
     <string name="SortByUnmuted">Seřadit Podle Neztlumených</string>
     <string name="SortByUser">Seřadit Podle Uživatele</string>
     <string name="SortByContacts">Seřadit Podle Kontaktů</string>
-    <string name="NekoXPushService">Nagram Push Service</string>
-    <string name="EnablePushAlert">Prosím povolte \"NekoX Push Service\"</string>
-    <string name="DisablePushAlert">Zakažte \"NekoX Push Service\"</string>
+    <string name="NekoXPushService">VeloGram Push Service</string>
+    <string name="EnablePushAlert">Prosím povolte \"VeloGram Push Service\"</string>
+    <string name="DisablePushAlert">Zakažte \"VeloGram Push Service\"</string>
     <string name="DisableUndo">Zakázat Zpět</string>
     <string name="DisableSystemAccount">Vypnout Systémový Účet</string>
     <string name="FilterMenu">Nabídka filtru Dialogů</string>
@@ -170,7 +170,7 @@
     <string name="DisableDeveloperMode">Vypnout Vývojářský Mód</string>
     <string name="DeveloperSettings">Vývojářské Nastavení</string>
     <string name="LoginSettings">Nastavení Přihlášení</string>
-    <string name="NekoXFaq">Nagram FAQ</string>
+    <string name="NekoXFaq">VeloGram FAQ</string>
     <string name="TransSite">Překládací Platforma</string>
     <string name="OpenKayChain">OpenPGP Klient</string>
     <string name="OpenPGPApp">Poskytovatel OpenPGP</string>
@@ -266,7 +266,7 @@
     <string name="rememberAllBackMessages">Zapamatovat všechny kliknuté odpovědi</string>
     <string name="DisableInstantCamera">Vypnout instantní kameru</string>
     <string name="showSeconds">Zobrazit časové razítko v sekundách</string>
-    <string name="AppUpdateNekoX">Aktualizovat Nagram</string>
+    <string name="AppUpdateNekoX">Aktualizovat VeloGram</string>
     <string name="NekoXUpdateTranslationHint">Stisknutím přeložíte protokol změn</string>
     <string name="Name">Název</string>
     <string name="channelAlias">Alias kanálu</string>
@@ -278,7 +278,7 @@
     <string name="ConfirmSettings">Potvrzení</string>
     <string name="InteractionSettings">Interakce</string>
     <string name="localPremium">Místní Premium</string>
-    <string name="nekoxPremiumGiftRemoved">Prémiový dárek je odebrán v NekoX.</string>
+    <string name="nekoxPremiumGiftRemoved">Prémiový dárek je odebrán v VeloGram.</string>
     <string name="ReactionSettings">Reakce</string>
     <string name="doubleTapAndReactions">Dvojité poklepání</string>
     <string name="doubleTapShowReactionsMenu">Zobrazit menu reakce</string>

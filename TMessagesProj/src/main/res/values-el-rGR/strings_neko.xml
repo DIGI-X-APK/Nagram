@@ -28,7 +28,7 @@
     <string name="TransparentStatusBar">Διαφανή γραμμή κατάστασης</string>
     <string name="EnableResidentNotification">Εμφάνιση μόνιμης ειδοποίησης</string>
     <string name="DisableResidentNotification">Απενεργ/ση μόνιμης ειδοποίησης</string>
-    <string name="NekogramRunning">Το Nekogram εκτελείται</string>
+    <string name="NekogramRunning">Το VeloGram εκτελείται</string>
     <string name="EventType">Εικονιδ. πλευρικ. μπάρας. Αρχικής</string>
     <string name="ChristmasHat">Εμφάνιση καπέλου Άγιου Βασίλη κάθε μέρα</string>
     <string name="ActionBarDecoration">Διακόσμηση μπάρας τίτλου</string>
@@ -126,7 +126,7 @@
     <string name="disableSwipeToNextChannel">Απενεργ/ση σάρωσης στο επόμενο κανάλι</string>
     <string name="disableChoosingSticker">Αποστολή πληκτρολόγησης αντί επιλογής αυτοκόλλητου</string>
     <string name="disableRemoteEmojiInteractions">Απενεργ/ση αλληλεπιδράσεων emoji από απόσταση</string>
-    <string name="enablePublicProxy">Δημόσιος Proxy NekoX</string>
+    <string name="enablePublicProxy">Δημόσιος Proxy VeloGram</string>
     <string name="autoUpdateSubInfo">Αυτόματη ενημέρωση proxies</string>
     <string name="hideSendAsChannel">Απόκρυψη αποστολής ως κανάλι</string>
     <string name="showSpoilersDirectly">Άμεση εμφάνιση μηνυμάτων Spoiler</string>
@@ -232,7 +232,7 @@
     <string name="PassQRNewPassword">Προστασία αυτού του κωδικού QR με κωδικό πρόσβασης</string>
     <string name="ConfirmNewPassword">Επιβεβαίωση Κωδικού Πρόσβασης</string>
     <string name="PassQRAbout">Αποθηκεύει το συνθηματικό σας ως κρυπτογραφημένο κωδικό QR. Μπορείτε να το σαρώσετε για να συνδεθείτε σε άλλη συσκευή.</string>
-    <string name="PassQREncryption">Σαρώστε με τον Nagram για να συνδεθείτε.</string>
+    <string name="PassQREncryption">Σαρώστε με τον VeloGram για να συνδεθείτε.</string>
     <string name="InvalidPassQr">Invalid Passkey QR</string>
     <string name="PassQRPasswordTooShort">Ο κωδικός πρόσβασης πρέπει να περιέχει τουλάχιστον 8 χαρακτήρες</string>
     <string name="PassQRPasswordWarning">Προειδοποίηση ασφαλείας: αυτός ο κωδικός πρόσβασης είναι το μόνο πράγμα που προστατεύει το κλειδί σας. Ένας αδύναμος κωδικός πρόσβασης μπορεί να ραγιστεί εκτός σύνδεσης, οπότε ανακατέψτε τα κεφαλαία, τα πεζά, τους αριθμούς και τα σύμβολα.</string>
