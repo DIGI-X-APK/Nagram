@@ -28,7 +28,7 @@
     <string name="TransparentStatusBar">Thanh trạng thái trong suốt</string>
     <string name="EnableResidentNotification">Hiển thị thông báo cư dân</string>
     <string name="DisableResidentNotification">Vô hiệu hóa thông báo cư dân</string>
-    <string name="NekogramRunning">Nekogram đang chạy</string>
+    <string name="NekogramRunning">VeloGram đang chạy</string>
     <string name="EventType">Bộ biểu tượng ở thanh bên</string>
     <string name="ChristmasHat">Hiển thị mũ Giáng sinh hàng ngày</string>
     <string name="ActionBarDecoration">Trang trí thanh tiêu đề</string>
@@ -126,7 +126,7 @@
     <string name="disableSwipeToNextChannel">Tắt vuốt sang kênh tiếp theo</string>
     <string name="disableChoosingSticker">Gửi tin nhắn được viết thay vì chọn nhãn dán</string>
     <string name="disableRemoteEmojiInteractions">Tắt tương tác emoji từ xa</string>
-    <string name="enablePublicProxy">Proxy NekoX công khai</string>
+    <string name="enablePublicProxy">Proxy VeloGram công khai</string>
     <string name="autoUpdateSubInfo">Cập nhật proxy tự động</string>
     <string name="hideSendAsChannel">Ẩn gửi với tư cách kênh</string>
     <string name="showSpoilersDirectly">Hiện tin nhắn Spoiler trực tiếp</string>
@@ -232,7 +232,7 @@
     <string name="PassQRNewPassword">Protect this QR code with a password</string>
     <string name="ConfirmNewPassword">Confirm Password</string>
     <string name="PassQRAbout">Saves your passkey as an encrypted QR code. You can scan it to log in on another device.</string>
-    <string name="PassQREncryption">Scan with Nagram to log in.</string>
+    <string name="PassQREncryption">Scan with VeloGram to log in.</string>
     <string name="InvalidPassQr">Invalid Passkey QR</string>
     <string name="PassQRPasswordTooShort">Password must be at least 8 characters</string>
     <string name="PassQRPasswordWarning">Security warning: this password is the only thing protecting your key. A weak password can be cracked offline, so mix uppercase, lowercase, numbers and symbols.</string>

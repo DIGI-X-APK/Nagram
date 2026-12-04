@@ -47,7 +47,7 @@
     <string name="TransToLang">翻譯目標語言</string>
     <string name="TransInputToLang">輸入翻譯目標語言</string>
     <string name="More">更多</string>
-    <string name="NekoXUpdatesChannel">Nagram 更新頻道</string>
+    <string name="NekoXUpdatesChannel">VeloGram 更新頻道</string>
     <string name="ShowIdAndDc">在個人資料中顯示 ID/ DC</string>
     <string name="UseDefaultTheme">使用預設主題 *</string>
     <string name="NightMode">夜間模式</string>
@@ -59,7 +59,7 @@
     <string name="ApplySuggestion">確認</string>
     <string name="DoNotRemindAgain">不再提醒</string>
     <string name="RemoveTitleEmoji">移除標題中的表情</string>
-    <string name="NekoXProxy">NekoX 公共代理</string>
+    <string name="NekoXProxy">VeloGram 公共代理</string>
     <string name="PublicPrefix">公共</string>
     <string name="DisableChatAction">不要傳送我的輸入狀態</string>
     <string name="FakeScreenshot">假裝截圖</string>
@@ -87,9 +87,9 @@
     <string name="SortByUnmuted">可通知優先排序</string>
     <string name="SortByUser">使用者優先排序</string>
     <string name="SortByContacts">聯絡人優先排序</string>
-    <string name="NekoXPushService">Nagram 通知服務</string>
-    <string name="EnablePushAlert">請啟用「NekoX 通知服務」</string>
-    <string name="DisablePushAlert">請禁用「NekoX 通知服務」</string>
+    <string name="NekoXPushService">VeloGram 通知服務</string>
+    <string name="EnablePushAlert">請啟用「VeloGram 通知服務」</string>
+    <string name="DisablePushAlert">請禁用「VeloGram 通知服務」</string>
     <string name="DisableUndo">禁用五秒內後悔</string>
     <string name="DisableSystemAccount">禁用系統帳號</string>
     <string name="FilterMenu">分類選單</string>
@@ -170,7 +170,7 @@
     <string name="DisableDeveloperMode">禁用開發者模式</string>
     <string name="DeveloperSettings">開發者設定</string>
     <string name="LoginSettings">登入設定</string>
-    <string name="NekoXFaq">Nagram 常見問題</string>
+    <string name="NekoXFaq">VeloGram 常見問題</string>
     <string name="TransSite">翻譯平臺</string>
     <string name="OpenKayChain">OpenPGP 客戶端</string>
     <string name="OpenPGPApp">OpenPGP 提供應用</string>
@@ -267,7 +267,7 @@
     <string name="rememberAllBackMessages">記住所有點選的回覆</string>
     <string name="DisableInstantCamera">禁用相機即時預覽</string>
     <string name="showSeconds">以秒為單位顯示時間戳</string>
-    <string name="AppUpdateNekoX">更新 Nagram</string>
+    <string name="AppUpdateNekoX">更新 VeloGram</string>
     <string name="NekoXUpdateTranslationHint">長按以翻譯更新日誌</string>
     <string name="Name">輸入別名</string>
     <string name="channelAlias">頻道別名</string>
@@ -279,7 +279,7 @@
     <string name="ConfirmSettings">操作確認</string>
     <string name="InteractionSettings">互動</string>
     <string name="localPremium">本地大會員</string>
-    <string name="nekoxPremiumGiftRemoved">大會員在 NekoX 中被刪除。</string>
+    <string name="nekoxPremiumGiftRemoved">大會員在 VeloGram 中被刪除。</string>
     <string name="ReactionSettings">Reaction</string>
     <string name="doubleTapAndReactions">Double tap</string>
     <string name="doubleTapShowReactionsMenu">Show reactions menu</string>

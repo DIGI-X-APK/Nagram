@@ -122,6 +122,8 @@ if (!ksFile.exists()) {
     def legacy = Base64.mimeDecoder.decode(project.file("icon/ic_launcher_nagram-${density}.webp.b64").text.trim())
     project.file("src/main/res/mipmap-${density}/ic_launcher_nagram.webp").bytes = legacy
     project.file("src/main/res/mipmap-${density}/ic_launcher_nagram_round.webp").bytes = legacy
+    project.file("src/main/res/drawable-${density}/notification.webp").bytes =
+        Base64.mimeDecoder.decode(project.file("icon/notification-${density}.webp.b64").text.trim())
 }
 
 android {
