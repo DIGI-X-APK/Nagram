@@ -47,7 +47,7 @@
     <string name="TransToLang">Idioma destino de la traducción</string>
     <string name="TransInputToLang">Idioma de origen de la traducción</string>
     <string name="More">Más</string>
-    <string name="NekoXUpdatesChannel">Canal de actualizaciones de Nagrama</string>
+    <string name="NekoXUpdatesChannel">Canal de actualizaciones de VeloGrama</string>
     <string name="ShowIdAndDc">Mostrar ID / DC en el perfil</string>
     <string name="UseDefaultTheme">Usar tema predeterminado *</string>
     <string name="NightMode">Modo nocturno</string>
@@ -59,7 +59,7 @@
     <string name="ApplySuggestion">Ok, aplícalo</string>
     <string name="DoNotRemindAgain">No volver a recordar</string>
     <string name="RemoveTitleEmoji">Eliminar emoji en el título</string>
-    <string name="NekoXProxy">Proxy público de NekoX</string>
+    <string name="NekoXProxy">Proxy público de VeloGram</string>
     <string name="PublicPrefix">Público</string>
     <string name="DisableChatAction">No enviar el estado de mi entrada</string>
     <string name="FakeScreenshot">Pretender captura de pantalla</string>
@@ -87,9 +87,9 @@
     <string name="SortByUnmuted">Ordenar por no silenciado</string>
     <string name="SortByUser">Ordenar por usuario</string>
     <string name="SortByContacts">Ordenar por contactos</string>
-    <string name="NekoXPushService">Servicio Push de Nagrama</string>
-    <string name="EnablePushAlert">Por favor, activa Servicio Push Nagram</string>
-    <string name="DisablePushAlert">Por favor deshabilite el Servicio Push Nagram</string>
+    <string name="NekoXPushService">Servicio Push de VeloGrama</string>
+    <string name="EnablePushAlert">Por favor, activa Servicio Push VeloGram</string>
+    <string name="DisablePushAlert">Por favor deshabilite el Servicio Push VeloGram</string>
     <string name="DisableUndo">Desactivar Deshacer</string>
     <string name="DisableSystemAccount">Desactivar cuenta del sistema</string>
     <string name="FilterMenu">Menú de filtros de diálogos</string>
@@ -170,7 +170,7 @@
     <string name="DisableDeveloperMode">Desactivar Modo Desarrollador</string>
     <string name="DeveloperSettings">Configuraciones de desarrollador</string>
     <string name="LoginSettings">Configuración de inicio de sesión</string>
-    <string name="NekoXFaq">Preguntas frecuentes sobre Nagram</string>
+    <string name="NekoXFaq">Preguntas frecuentes sobre VeloGram</string>
     <string name="TransSite">Traducir plataforma</string>
     <string name="OpenKayChain">Cliente OpenPGP</string>
     <string name="OpenPGPApp">Proveedor OpenPGP</string>
@@ -267,7 +267,7 @@
     <string name="rememberAllBackMessages">Recordar todas las respuestas en las que se ha hecho clic</string>
     <string name="DisableInstantCamera">Deshabilitar la cámara instantánea</string>
     <string name="showSeconds">Mostar el formato de tiempo con segundos</string>
-    <string name="AppUpdateNekoX">Actualización de Nagram</string>
+    <string name="AppUpdateNekoX">Actualización de VeloGram</string>
     <string name="NekoXUpdateTranslationHint">Pulse para traducir el registro de cambios</string>
     <string name="Name">Nombre</string>
     <string name="channelAlias">Alias del canal</string>
@@ -279,7 +279,7 @@
     <string name="ConfirmSettings">Confirmación</string>
     <string name="InteractionSettings">Interacción</string>
     <string name="localPremium">Premium local</string>
-    <string name="nekoxPremiumGiftRemoved">Regalar Premium está deshabilitado en NekoX.</string>
+    <string name="nekoxPremiumGiftRemoved">Regalar Premium está deshabilitado en VeloGram.</string>
     <string name="ReactionSettings">Reacción</string>
     <string name="doubleTapAndReactions">Doble toque</string>
     <string name="doubleTapShowReactionsMenu">Mostrar menú de reacciones</string>

@@ -95,7 +95,9 @@ import java.util.Collections;
 
 import me.vkryl.android.animator.BoolAnimator;
 import me.vkryl.android.animator.FactorAnimator;
+import org.telegram.ui.Components.EmojiTextView;
 import tw.nekomimi.nekogram.BackButtonMenuRecent;
+import tw.nekomimi.nekogram.utils.CountryUtil;
 import tw.nekomimi.nekogram.helpers.PasscodeHelper;
 import xyz.nextalone.nagram.MainTabsStyle;
 import xyz.nextalone.nagram.NaConfig;
@@ -844,6 +846,12 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
         final AvatarDrawable avatarDrawable = new AvatarDrawable();
         avatarDrawable.setInfo(user);
 
+        btn.setLayoutDirection(View.LAYOUT_DIRECTION_LTR);
+        final EmojiTextView flagView = new EmojiTextView(fragment.getContext());
+        flagView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 16);
+        flagView.setText(user == null ? "" : CountryUtil.flagForPhone(user.phone));
+        btn.addView(flagView, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, Gravity.CENTER_VERTICAL, 10, 0, 0, 0));
+
         final FrameLayout avatarContainer = new FrameLayout(fragment.getContext()) {
             private final Paint selectedPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
             @Override
@@ -857,7 +865,7 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
                 super.dispatchDraw(canvas);
             }
         };
-        btn.addView(avatarContainer, LayoutHelper.createLinear(34, 34, Gravity.CENTER_VERTICAL, 12, 0, 0, 0));
+        btn.addView(avatarContainer, LayoutHelper.createLinear(34, 34, Gravity.CENTER_VERTICAL, 6, 0, 0, 0));
 
         final BackupImageView avatarView = new BackupImageView(fragment.getContext());
         if (selected) {

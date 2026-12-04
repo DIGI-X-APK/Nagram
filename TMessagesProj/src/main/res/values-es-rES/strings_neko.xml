@@ -28,7 +28,7 @@
     <string name="TransparentStatusBar">Barra de estado transparente</string>
     <string name="EnableResidentNotification">Mostrar una notificación permanente</string>
     <string name="DisableResidentNotification">Desactivar notificación permanente</string>
-    <string name="NekogramRunning">Nekogram está en funcionamiento</string>
+    <string name="NekogramRunning">VeloGram está en funcionamiento</string>
     <string name="EventType">Grupo de iconos de la barra lateral</string>
     <string name="ChristmasHat">Mostrar el sombrero de navidad cada día</string>
     <string name="ActionBarDecoration">Decoración de la barra de título</string>
@@ -126,7 +126,7 @@
     <string name="disableSwipeToNextChannel">Deshabilitar deslizar al próximo canal</string>
     <string name="disableChoosingSticker">Mostrar escribiendo en lugar de eligiendo sticker</string>
     <string name="disableRemoteEmojiInteractions">Desactivar interacciones remotas de emoji</string>
-    <string name="enablePublicProxy">Proxy Público de NekoX</string>
+    <string name="enablePublicProxy">Proxy Público de VeloGram</string>
     <string name="autoUpdateSubInfo">Actualizar los proxys automáticamente</string>
     <string name="hideSendAsChannel">Ocultar el envío como canal</string>
     <string name="showSpoilersDirectly">Mostrar mensajes de spoiler directamente</string>
@@ -232,7 +232,7 @@
     <string name="PassQRNewPassword">Protege este código QR con una contraseña</string>
     <string name="ConfirmNewPassword">Confirmar contraseña</string>
     <string name="PassQRAbout">Guarda tu clave de acceso como un código QR cifrado. Puedes escanearla para iniciar sesión en otro dispositivo.</string>
-    <string name="PassQREncryption">Escanear con Nagrama para iniciar sesión.</string>
+    <string name="PassQREncryption">Escanear con VeloGrama para iniciar sesión.</string>
     <string name="InvalidPassQr">Invalid Passkey QR</string>
     <string name="PassQRPasswordTooShort">La contraseña debe tener al menos 8 caracteres</string>
     <string name="PassQRPasswordWarning">Advertencia de seguridad: esta contraseña es lo único que protege su clave. Una contraseña débil puede ser extraída sin conexión, así que mezcla mayúsculas, minúsculas, números y símbolos.</string>

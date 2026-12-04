@@ -47,7 +47,7 @@
     <string name="TransToLang">Μετάφραση σε</string>
     <string name="TransInputToLang">Μετάφραση από</string>
     <string name="More">Περισσότερα</string>
-    <string name="NekoXUpdatesChannel">Κανάλι ενημερώσεων Nagram</string>
+    <string name="NekoXUpdatesChannel">Κανάλι ενημερώσεων VeloGram</string>
     <string name="ShowIdAndDc">Εμφάνιση ID / DC στο προφίλ</string>
     <string name="UseDefaultTheme">Χρήση προεπιλεγμένου θέματος *</string>
     <string name="NightMode">Νυχτερινή λειτουργία</string>
@@ -59,7 +59,7 @@
     <string name="ApplySuggestion">Εντάξει, εφαρμόστε το</string>
     <string name="DoNotRemindAgain">Χωρίς υπενθύμιση ξανά</string>
     <string name="RemoveTitleEmoji">Αφαίρεση emoji στον τίτλο</string>
-    <string name="NekoXProxy">Δημόσιος Proxy NekoX</string>
+    <string name="NekoXProxy">Δημόσιος Proxy VeloGram</string>
     <string name="PublicPrefix">Δημόσιος</string>
     <string name="DisableChatAction">Χωρίς αποστ. κατάστ. εισόδου μου</string>
     <string name="FakeScreenshot">Ψευδές στιγμιότυπο</string>
@@ -87,9 +87,9 @@
     <string name="SortByUnmuted">Κατά Μη σε Σίγαση</string>
     <string name="SortByUser">Ταξινόμηση κατά χρήστη</string>
     <string name="SortByContacts">Ταξινόμηση κατά επαφές</string>
-    <string name="NekoXPushService">Υπηρεσία Nagram Push</string>
-    <string name="EnablePushAlert">Ενεργ/στε την υπηρεσία προώθησης NekoX</string>
-    <string name="DisablePushAlert">Απενεργ/στε την υπηρεσία προώθησης NekoX</string>
+    <string name="NekoXPushService">Υπηρεσία VeloGram Push</string>
+    <string name="EnablePushAlert">Ενεργ/στε την υπηρεσία προώθησης VeloGram</string>
+    <string name="DisablePushAlert">Απενεργ/στε την υπηρεσία προώθησης VeloGram</string>
     <string name="DisableUndo">Απενεργ/ση αναίρεσης</string>
     <string name="DisableSystemAccount">Απενεργ/ση Λογ/σμού Συστήματος</string>
     <string name="FilterMenu">Μενού φίλτρου διαλόγων</string>
@@ -170,7 +170,7 @@
     <string name="DisableDeveloperMode">Απενεργ/ση λειτουργίας προγραμματιστή</string>
     <string name="DeveloperSettings">Ρυθμίσεις προγραμματιστή</string>
     <string name="LoginSettings">Ρυθμίσεις σύνδεσης</string>
-    <string name="NekoXFaq">Συχνές ερωτήσεις Nagram</string>
+    <string name="NekoXFaq">Συχνές ερωτήσεις VeloGram</string>
     <string name="TransSite">Πλατφόρμα Μετάφρασης</string>
     <string name="OpenKayChain">Πελάτης OpenPGP</string>
     <string name="OpenPGPApp">Πάροχος OpenPGP</string>
@@ -267,7 +267,7 @@
     <string name="rememberAllBackMessages">Απομνημόνευση όλων των απαντήσεων με κλικ</string>
     <string name="DisableInstantCamera">Απενεργ/ση άμεσης κάμερας</string>
     <string name="showSeconds">Εμφάνιση χρονικής σήμανσης σε δευτ.</string>
-    <string name="AppUpdateNekoX">Ενημέρωση Nekogram X</string>
+    <string name="AppUpdateNekoX">Ενημέρωση VeloGram X</string>
     <string name="NekoXUpdateTranslationHint">Πατήστε για να μεταφράσετε το changelog</string>
     <string name="Name">Όνομα</string>
     <string name="channelAlias">Ψευδώνυμο καναλιού</string>
@@ -279,7 +279,7 @@
     <string name="ConfirmSettings">Επιβεβαίωση</string>
     <string name="InteractionSettings">Αλληλεπίδραση</string>
     <string name="localPremium">Τοπικό Premium</string>
-    <string name="nekoxPremiumGiftRemoved">Το Premium Gift αφαιρέθηκε στο NekoX.</string>
+    <string name="nekoxPremiumGiftRemoved">Το Premium Gift αφαιρέθηκε στο VeloGram.</string>
     <string name="ReactionSettings">Αντίδραση</string>
     <string name="doubleTapAndReactions">Διπλό χτύπημα</string>
     <string name="doubleTapShowReactionsMenu">Εμφάνιση μενού αντιδράσεων</string>

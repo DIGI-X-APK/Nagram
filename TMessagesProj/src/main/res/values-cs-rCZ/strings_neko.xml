@@ -28,7 +28,7 @@
     <string name="TransparentStatusBar">Průhledný stavový řádek</string>
     <string name="EnableResidentNotification">Zobrazit rezidentní oznámení</string>
     <string name="DisableResidentNotification">Zakázat rezidentní oznámení</string>
-    <string name="NekogramRunning">Nekogram běží</string>
+    <string name="NekogramRunning">VeloGram běží</string>
     <string name="EventType">Sada ikon postranního panelu</string>
     <string name="ChristmasHat">Ukáže vánoční čepici každý den</string>
     <string name="ActionBarDecoration">Dekorace záhlaví</string>
@@ -126,7 +126,7 @@
     <string name="disableSwipeToNextChannel">Zakázat přejetí do dalšího kanálu</string>
     <string name="disableChoosingSticker">Poslat psaní namísto výběru nálepky</string>
     <string name="disableRemoteEmojiInteractions">Zakázat interakce emoji ze vzdáleného zařízení</string>
-    <string name="enablePublicProxy">NekoX Veřejná Proxy</string>
+    <string name="enablePublicProxy">VeloGram Veřejná Proxy</string>
     <string name="autoUpdateSubInfo">Aktualizovat proxy automaticky</string>
     <string name="hideSendAsChannel">Skrýt odeslání jako kanál</string>
     <string name="showSpoilersDirectly">Zobrazit zprávy Spoiler přímo</string>
@@ -232,7 +232,7 @@
     <string name="PassQRNewPassword">Chraňte tento QR kód heslem</string>
     <string name="ConfirmNewPassword">Potvrzení hesla</string>
     <string name="PassQRAbout">Uloží vaše heslo jako šifrovaný QR kód. Můžete jej naskenovat a přihlásit se na jiném zařízení.</string>
-    <string name="PassQREncryption">Naskenujte Nagram pro přihlášení.</string>
+    <string name="PassQREncryption">Naskenujte VeloGram pro přihlášení.</string>
     <string name="InvalidPassQr">Invalid Passkey QR</string>
     <string name="PassQRPasswordTooShort">Heslo musí mít alespoň 8 znaků</string>
     <string name="PassQRPasswordWarning">Bezpečnostní varování: toto heslo je jediná věc, která chrání váš klíč. Slabé heslo může být roztrženo offline, takže se promísí velká velká a malá písmena, čísla a symboly.</string>

@@ -47,7 +47,7 @@
     <string name="TransToLang">Dịch ngôn ngữ được chọn</string>
     <string name="TransInputToLang">Dịch ngôn ngữ đầu vào được chọn</string>
     <string name="More">Thêm</string>
-    <string name="NekoXUpdatesChannel">Kênh cập nhật Nagram</string>
+    <string name="NekoXUpdatesChannel">Kênh cập nhật VeloGram</string>
     <string name="ShowIdAndDc">Hiển thị ID / DC trong hồ sơ</string>
     <string name="UseDefaultTheme">Sử dụng chủ đề mặc định *</string>
     <string name="NightMode">Chế độ ban đêm</string>
@@ -59,7 +59,7 @@
     <string name="ApplySuggestion">OK, Áp dụng</string>
     <string name="DoNotRemindAgain">Không nhắc lại</string>
     <string name="RemoveTitleEmoji">Xóa emoji trong tiêu đề</string>
-    <string name="NekoXProxy">NekoX Proxy công khai</string>
+    <string name="NekoXProxy">VeloGram Proxy công khai</string>
     <string name="PublicPrefix">Công khai</string>
     <string name="DisableChatAction">Không hiện trạng thái đang nhập tin nhắn của tôi</string>
     <string name="FakeScreenshot">Giả vờ chụp màn hình</string>
@@ -87,9 +87,9 @@
     <string name="SortByUnmuted">Sắp xếp theo Bật thông báo</string>
     <string name="SortByUser">Sắp xếp theo Người dùng</string>
     <string name="SortByContacts">Sắp xếp theo Danh bạ</string>
-    <string name="NekoXPushService">Dịch vụ Nagram Push</string>
-    <string name="EnablePushAlert">Vui lòng kích hoạt \"Dịch vụ NekoX Push\"</string>
-    <string name="DisablePushAlert">Vui lòng tắt \"Dịch vụ NekoX Push\"</string>
+    <string name="NekoXPushService">Dịch vụ VeloGram Push</string>
+    <string name="EnablePushAlert">Vui lòng kích hoạt \"Dịch vụ VeloGram Push\"</string>
+    <string name="DisablePushAlert">Vui lòng tắt \"Dịch vụ VeloGram Push\"</string>
     <string name="DisableUndo">Tắt hoàn tác</string>
     <string name="DisableSystemAccount">Tắt tài khoản hệ thống</string>
     <string name="FilterMenu">Menu Bộ lọc Hộp thoại</string>
@@ -170,7 +170,7 @@
     <string name="DisableDeveloperMode">Tắt Chế độ nhà phát triển</string>
     <string name="DeveloperSettings">Cài đặt nhà phát triển</string>
     <string name="LoginSettings">Cài đặt đăng nhập</string>
-    <string name="NekoXFaq">FAQ Nagram</string>
+    <string name="NekoXFaq">FAQ VeloGram</string>
     <string name="TransSite">Nền tảng Dịch</string>
     <string name="OpenKayChain">Ứng dụng khách OpenPGP</string>
     <string name="OpenPGPApp">Nhà cung cấp OpenPGP</string>
@@ -267,7 +267,7 @@
     <string name="rememberAllBackMessages">Ghi nhớ tất cả câu trả lời đã chọn</string>
     <string name="DisableInstantCamera">Tắt kích hoạt máy ảnh nhanh</string>
     <string name="showSeconds">Hiện dấu thời gian bằng giây</string>
-    <string name="AppUpdateNekoX">Cập nhật Nagram</string>
+    <string name="AppUpdateNekoX">Cập nhật VeloGram</string>
     <string name="NekoXUpdateTranslationHint">Nhấn để dịch nhật ký thay đổi</string>
     <string name="Name">Tên</string>
     <string name="channelAlias">Bí danh của kênh</string>
@@ -279,7 +279,7 @@
     <string name="ConfirmSettings">Xác nhận</string>
     <string name="InteractionSettings">Tương tác</string>
     <string name="localPremium">Local Premium</string>
-    <string name="nekoxPremiumGiftRemoved">Premium Gift is removed in NekoX.</string>
+    <string name="nekoxPremiumGiftRemoved">Premium Gift is removed in VeloGram.</string>
     <string name="ReactionSettings">Reaction</string>
     <string name="doubleTapAndReactions">Double tap</string>
     <string name="doubleTapShowReactionsMenu">Show reactions menu</string>

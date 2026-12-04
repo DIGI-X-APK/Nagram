@@ -1772,7 +1772,7 @@ public class LoginActivity extends BaseFragment implements NotificationCenter.No
                 pendingSwitchingAccount = false;
                 finishFragment();
             } else {
-                if (afterSignup && showSetPasswordConfirm) {
+                if (false && afterSignup && showSetPasswordConfirm) {
                     TwoStepVerificationSetupActivity twoStepVerification = new TwoStepVerificationSetupActivity(TwoStepVerificationSetupActivity.TYPE_INTRO, null);
                     twoStepVerification.setBlockingAlert(otherwiseRelogin);
                     twoStepVerification.setFromRegistration(true);

@@ -28,7 +28,7 @@
     <string name="TransparentStatusBar">Barra di stato trasparente</string>
     <string name="EnableResidentNotification">Mostra notifica persistente</string>
     <string name="DisableResidentNotification">Disabilita notifica persistente</string>
-    <string name="NekogramRunning">Nekogram è in esecuzione</string>
+    <string name="NekogramRunning">VeloGram è in esecuzione</string>
     <string name="EventType">Set di icone barra laterale</string>
     <string name="ChristmasHat">Mostra cappello natalizio ogni giorno</string>
     <string name="ActionBarDecoration">Decorazione barra del titolo</string>
@@ -126,7 +126,7 @@
     <string name="disableSwipeToNextChannel">Disabilita scorri al canale successivo</string>
     <string name="disableChoosingSticker">Invia sta scrivendo invece che sta scegliendo uno sticker</string>
     <string name="disableRemoteEmojiInteractions">Disabilita interazioni emoji da remoto</string>
-    <string name="enablePublicProxy">Proxy Pubblico NekoX</string>
+    <string name="enablePublicProxy">Proxy Pubblico VeloGram</string>
     <string name="autoUpdateSubInfo">Aggiorna i proxy automaticamente</string>
     <string name="hideSendAsChannel">Nascondi invia come canale</string>
     <string name="showSpoilersDirectly">Visualizza direttamente i messaggi Spoiler</string>
@@ -232,7 +232,7 @@
     <string name="PassQRNewPassword">Proteggi questo codice QR con una password</string>
     <string name="ConfirmNewPassword">Conferma Password</string>
     <string name="PassQRAbout">Salva la tua password come codice QR crittografato. Puoi scansionarla per accedere su un altro dispositivo.</string>
-    <string name="PassQREncryption">Scansiona con Nagram per accedere.</string>
+    <string name="PassQREncryption">Scansiona con VeloGram per accedere.</string>
     <string name="InvalidPassQr">Invalid Passkey QR</string>
     <string name="PassQRPasswordTooShort">La password deve contenere almeno 8 caratteri</string>
     <string name="PassQRPasswordWarning">Avviso di sicurezza: questa password è l\'unica cosa che protegge la tua chiave. Una password debole può essere violata offline, quindi mescola maiuscolo, minuscolo, numeri e simboli.</string>

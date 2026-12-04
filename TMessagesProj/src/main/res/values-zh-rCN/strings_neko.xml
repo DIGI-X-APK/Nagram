@@ -126,7 +126,7 @@
     <string name="disableSwipeToNextChannel">禁用滑动到下个未读频道</string>
     <string name="disableChoosingSticker">选择贴纸时输入状态为输入中</string>
     <string name="disableRemoteEmojiInteractions">禁用远程表情符号交互</string>
-    <string name="enablePublicProxy">NekoX 公共代理</string>
+    <string name="enablePublicProxy">VeloGram 公共代理</string>
     <string name="autoUpdateSubInfo">自动更新代理</string>
     <string name="hideSendAsChannel">隐藏以频道身份发送</string>
     <string name="showSpoilersDirectly">直接显示剧透信息</string>
@@ -232,7 +232,7 @@
     <string name="PassQRNewPassword">使用密码保护此二维码</string>
     <string name="ConfirmNewPassword">确认密码</string>
     <string name="PassQRAbout">将您的通行密钥保存为加密的二维码。扫描它即可在其他设备上登录。</string>
-    <string name="PassQREncryption">使用 Nagram 扫描以登录。</string>
+    <string name="PassQREncryption">使用 VeloGram 扫描以登录。</string>
     <string name="InvalidPassQr">无效的通行密钥二维码</string>
     <string name="PassQRPasswordTooShort">密码至少需要 8 个字符</string>
     <string name="PassQRPasswordWarning">安全警告：此密码是保护您密钥的唯一防线。弱密码可被离线破解，请混合使用大写字母、小写字母、数字和符号。</string>

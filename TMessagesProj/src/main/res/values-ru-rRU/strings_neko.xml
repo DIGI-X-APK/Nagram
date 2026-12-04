@@ -28,7 +28,7 @@
     <string name="TransparentStatusBar">Прозрачная полоска статуса</string>
     <string name="EnableResidentNotification">Отображать постоянное уведомление</string>
     <string name="DisableResidentNotification">Скрыть постоянное уведомление</string>
-    <string name="NekogramRunning">Nekogram запущен</string>
+    <string name="NekogramRunning">VeloGram запущен</string>
     <string name="EventType">Набор значков бокового меню</string>
     <string name="ChristmasHat">Рождественский колпак в заголовке</string>
     <string name="ActionBarDecoration">Оформление заголовка</string>
@@ -126,7 +126,7 @@
     <string name="disableSwipeToNextChannel">Выключить проведение по экрану для перехода в следующий канал</string>
     <string name="disableChoosingSticker">Отправлять «печатает» вместо «выбирает стикер»</string>
     <string name="disableRemoteEmojiInteractions">Отключить удаленное взаимодействие с эмодзи</string>
-    <string name="enablePublicProxy">Публичный прокси NekoX</string>
+    <string name="enablePublicProxy">Публичный прокси VeloGram</string>
     <string name="autoUpdateSubInfo">Автоматическое обновление прокси-серверов</string>
     <string name="hideSendAsChannel">Скрыть «Отправить как канал»</string>
     <string name="showSpoilersDirectly">Раскрывать спойлеры сразу</string>
@@ -232,7 +232,7 @@
     <string name="PassQRNewPassword">Защитите этот QR-код паролем</string>
     <string name="ConfirmNewPassword">Подтверждение пароля</string>
     <string name="PassQRAbout">Сохраняет ваш пароль как зашифрованный QR-код. Вы можете отсканировать его для входа на другое устройство.</string>
-    <string name="PassQREncryption">Сканируйте с Nagram для входа.</string>
+    <string name="PassQREncryption">Сканируйте с VeloGram для входа.</string>
     <string name="InvalidPassQr">Invalid Passkey QR</string>
     <string name="PassQRPasswordTooShort">Пароль должен содержать не менее 8 символов</string>
     <string name="PassQRPasswordWarning">Предупреждение безопасности: этот пароль - единственное, что защищает ваш ключ. Слабый пароль может быть взломан оффлайн, поэтому смешивайте заглавные буквы, цифры и символы.</string>

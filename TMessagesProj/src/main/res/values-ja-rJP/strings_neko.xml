@@ -28,7 +28,7 @@
     <string name="TransparentStatusBar">完全に透明なステータスバーを使う</string>
     <string name="EnableResidentNotification">常駐通知を表示する</string>
     <string name="DisableResidentNotification">常駐通知を無効にする</string>
-    <string name="NekogramRunning">Nekogram ランニング</string>
+    <string name="NekogramRunning">VeloGram ランニング</string>
     <string name="EventType">サイドバーアイコンの設定</string>
     <string name="ChristmasHat">クリスマスの帽子を毎日表示</string>
     <string name="ActionBarDecoration">タイトルバーの装飾</string>
@@ -126,7 +126,7 @@
     <string name="disableSwipeToNextChannel">次のチャンネルへのスワイプを無効にする</string>
     <string name="disableChoosingSticker">ステッカーを選択する代わりに入力を送信する</string>
     <string name="disableRemoteEmojiInteractions">リモートからの絵文字操作を無効にする</string>
-    <string name="enablePublicProxy">NekoX パブリックプロキシ</string>
+    <string name="enablePublicProxy">VeloGram パブリックプロキシ</string>
     <string name="autoUpdateSubInfo">プロキシを自動的に更新</string>
     <string name="hideSendAsChannel">僅用於中文</string>
     <string name="showSpoilersDirectly">ネタバレメッセージを直接表示する</string>
@@ -232,7 +232,7 @@
     <string name="PassQRNewPassword">このQRコードをパスワードで保護</string>
     <string name="ConfirmNewPassword">パスワードの確認</string>
     <string name="PassQRAbout">パスキーを暗号化されたQRコードとして保存します。スキャンして別の端末にログインできます。</string>
-    <string name="PassQREncryption">Nagramでスキャンしてログインします。</string>
+    <string name="PassQREncryption">VeloGramでスキャンしてログインします。</string>
     <string name="InvalidPassQr">無効なパスキーQR</string>
     <string name="PassQRPasswordTooShort">パスワードは8文字以上でなければなりません</string>
     <string name="PassQRPasswordWarning">セキュリティ上の警告：このパスワードはキーを保護する唯一のものです。弱いパスワードはオフラインで割れる可能性があります。大文字、小文字、数字、記号を混ぜてください。</string>

@@ -28,7 +28,7 @@
     <string name="TransparentStatusBar">Przezroczysty pasek stanu</string>
     <string name="EnableResidentNotification">Pokaż stałe powiadomienie</string>
     <string name="DisableResidentNotification">Wyłącz stałe powiadomienie</string>
-    <string name="NekogramRunning">Nekogram działa</string>
+    <string name="NekogramRunning">VeloGram działa</string>
     <string name="EventType">Ustawienia ikon paska bocznego</string>
     <string name="ChristmasHat">Zawsze pokazuj kapelusz świąteczny</string>
     <string name="ActionBarDecoration">Dekoracja nagłówka</string>
@@ -93,7 +93,7 @@
     <string name="DisableNumberRounding">Wyłącz zaokrąglanie liczb</string>
     <string name="Categories">Kategorie</string>
     <string name="OfficialChannel">Oficjalny kanał</string>
-    <string name="About">Informacje o Nagram</string>
+    <string name="About">Informacje o VeloGram</string>
     <string name="IgnoreBlockedAbout">Nie będziesz już widział wiadomości od zablokowanych użytkowników w grupach.</string>
     <string name="GooglePlay">Sklep Play</string>
     <string name="SourceCode">Kod źródłowy na GitHubie</string>
@@ -126,7 +126,7 @@
     <string name="disableSwipeToNextChannel">Nie przełączaj na następny kanał po przesunięciu palcem</string>
     <string name="disableChoosingSticker">Wyślij wpisując zamiast wybierać naklejkę</string>
     <string name="disableRemoteEmojiInteractions">Wyłącz zdalne interakcje emoji</string>
-    <string name="enablePublicProxy">Publiczne Proxy NekoX</string>
+    <string name="enablePublicProxy">Publiczne Proxy VeloGram</string>
     <string name="autoUpdateSubInfo">Aktualizuj serwery proxy automatycznie</string>
     <string name="hideSendAsChannel">Ukryj menu „Wyślij wiadomość jako...” z pola wprowadzania wiadomości</string>
     <string name="showSpoilersDirectly">Pokaż wiadomości ukryte za spoilerem</string>
@@ -232,7 +232,7 @@
     <string name="PassQRNewPassword">Zabezpiecz ten kod QR hasłem</string>
     <string name="ConfirmNewPassword">Potwierdź hasło</string>
     <string name="PassQRAbout">Zapisuje Twoje hasło jako zaszyfrowany kod QR. Możesz go zeskanować, aby zalogować się na innym urządzeniu.</string>
-    <string name="PassQREncryption">Zeskanuj za pomocą Nagramu, aby się zalogować.</string>
+    <string name="PassQREncryption">Zeskanuj za pomocą VeloGramu, aby się zalogować.</string>
     <string name="InvalidPassQr">Invalid Passkey QR</string>
     <string name="PassQRPasswordTooShort">Hasło musi mieć co najmniej 8 znaków</string>
     <string name="PassQRPasswordWarning">Ostrzeżenie dotyczące bezpieczeństwa: to hasło jest jedyną rzeczą chroniącą twój klucz. Słabe hasło może być złamane w trybie offline, więc mieszać duże litery, małe litery, cyfry i symbole.</string>

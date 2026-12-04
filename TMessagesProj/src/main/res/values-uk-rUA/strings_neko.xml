@@ -126,7 +126,7 @@
     <string name="disableSwipeToNextChannel">Вимкнути гортання до наступного каналу</string>
     <string name="disableChoosingSticker">Стан \"пише\" замість \"вибирає наліпку\"</string>
     <string name="disableRemoteEmojiInteractions">Нехтувати взаємодією інших з емодзі</string>
-    <string name="enablePublicProxy">Загальнодоступний проксі NekoX</string>
+    <string name="enablePublicProxy">Загальнодоступний проксі VeloGram</string>
     <string name="autoUpdateSubInfo">Оновлювати проксі автоматично</string>
     <string name="hideSendAsChannel">Сховати надсилання як канал</string>
     <string name="showSpoilersDirectly">Показувати спойлери напряму</string>

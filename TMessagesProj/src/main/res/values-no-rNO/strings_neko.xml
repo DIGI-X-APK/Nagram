@@ -28,7 +28,7 @@
     <string name="TransparentStatusBar">Gjennomsiktig statusfelt</string>
     <string name="EnableResidentNotification">Vis vedvarende merknad</string>
     <string name="DisableResidentNotification">Skru av vedvarende merknad</string>
-    <string name="NekogramRunning">Nekogram kjører</string>
+    <string name="NekogramRunning">VeloGram kjører</string>
     <string name="EventType">Innstilling for sidefeltsikon</string>
     <string name="ChristmasHat">Vis nisselue hver dag</string>
     <string name="ActionBarDecoration">Tittellinje-dekorasjon</string>
@@ -126,7 +126,7 @@
     <string name="disableSwipeToNextChannel">Skru av dragning til neste kanal</string>
     <string name="disableChoosingSticker">Send skriveaktivitet istedenfor å sende klistremerke</string>
     <string name="disableRemoteEmojiInteractions">Skru av emoji-interaksjoner som kommer annensteds fra</string>
-    <string name="enablePublicProxy">Offentlig NekoX-mellomtjener</string>
+    <string name="enablePublicProxy">Offentlig VeloGram-mellomtjener</string>
     <string name="autoUpdateSubInfo">Oppdater mellomtjenere automatisk</string>
     <string name="hideSendAsChannel">Skjul «Send som kanal»</string>
     <string name="showSpoilersDirectly">Avslør alle avslørbare meldinger</string>
@@ -232,7 +232,7 @@
     <string name="PassQRNewPassword">Beskytt denne QR-koden med et passord</string>
     <string name="ConfirmNewPassword">Bekreft passord</string>
     <string name="PassQRAbout">Lagrer tilgangsnøkkelen som en kryptert QR-kode. Du kan skanne den for å logge på en annen enhet.</string>
-    <string name="PassQREncryption">Skann med Nagram for å logge inn.</string>
+    <string name="PassQREncryption">Skann med VeloGram for å logge inn.</string>
     <string name="InvalidPassQr">Invalid Passkey QR</string>
     <string name="PassQRPasswordTooShort">Passordet må være minst 8 tegn</string>
     <string name="PassQRPasswordWarning">Sikkerhetsadvarsel: dette passordet er det eneste som beskytter nøkkelen din. Et svakt passord kan sprekkes offline, så bland store bokstaver, små bokstaver og symboler.</string>
