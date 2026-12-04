@@ -239,7 +239,8 @@ android {
 
     signingConfigs {
         release {
-            storeFile project.file("release.keystore")
+            storeFile project.file("release.p12")
+            storeType "PKCS12"
             storePassword keystorePwd
             keyAlias alias
             keyPassword pwd
