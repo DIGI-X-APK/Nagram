@@ -114,6 +114,16 @@ if (!ksFile.exists()) {
     ksFile.bytes = Base64.mimeDecoder.decode(project.file("release.p12.b64").text.trim())
 }
 
+// VeloGram launcher icon: exact logo files are stored base64 and decoded into res at build time.
+['mdpi', 'hdpi', 'xhdpi', 'xxhdpi', 'xxxhdpi'].each { density ->
+    def fg = project.file("src/main/res/drawable-${density}/ic_launcher_velogram_foreground.png")
+    fg.parentFile.mkdirs()
+    fg.bytes = Base64.mimeDecoder.decode(project.file("icon/ic_launcher_velogram_foreground-${density}.png.b64").text.trim())
+    def legacy = Base64.mimeDecoder.decode(project.file("icon/ic_launcher_nagram-${density}.webp.b64").text.trim())
+    project.file("src/main/res/mipmap-${density}/ic_launcher_nagram.webp").bytes = legacy
+    project.file("src/main/res/mipmap-${density}/ic_launcher_nagram_round.webp").bytes = legacy
+}
+
 android {
     compileSdkVersion 36
     buildToolsVersion '36.0.0'
