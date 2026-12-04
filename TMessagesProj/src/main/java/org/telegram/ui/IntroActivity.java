@@ -674,7 +674,7 @@ public class IntroActivity extends BaseFragment implements NotificationCenter.No
 
         private Bitmap createLogoBitmap(int size) {
             // Full-bleed 108dp icon bitmap with the visible 72dp in the middle.
-            Drawable drawable = ContextCompat.getDrawable(ApplicationLoader.applicationContext, R.mipmap.ic_launcher_nagram_glass_blue_background);
+            Drawable drawable = ContextCompat.getDrawable(ApplicationLoader.applicationContext, R.mipmap.ic_launcher_nagram);
             Bitmap layer = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
             int bleed = size / 4;
             drawable.setBounds(-bleed, -bleed, size + bleed, size + bleed);

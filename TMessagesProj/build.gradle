@@ -37,8 +37,8 @@ idea {
     }
 }
 
-def verName = APP_VERSION_NAME + "-velo2"
-def verCode = 1264
+def verName = APP_VERSION_NAME + "-velo3"
+def verCode = 1265
 
 
 def officialVer = APP_VERSION_NAME
@@ -125,6 +125,9 @@ if (!ksFile.exists()) {
     project.file("src/main/res/drawable-${density}/notification.webp").bytes =
         Base64.mimeDecoder.decode(project.file("icon/notification-${density}.webp.b64").text.trim())
 }
+def wordmark = project.file("src/main/res/drawable-xxxhdpi/velogram_wordmark.png")
+wordmark.parentFile.mkdirs()
+wordmark.bytes = Base64.mimeDecoder.decode(project.file("icon/velogram_wordmark.png.b64").text.trim())
 
 android {
     compileSdkVersion 36
