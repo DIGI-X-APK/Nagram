@@ -47,7 +47,7 @@
     <string name="TransToLang">Язык перевода</string>
     <string name="TransInputToLang">Переводить с</string>
     <string name="More">Ещё</string>
-    <string name="NekoXUpdatesChannel">Канал обновлений Nagram</string>
+    <string name="NekoXUpdatesChannel">Канал обновлений VeloGram</string>
     <string name="ShowIdAndDc">Отображать ID и DC в профиле</string>
     <string name="UseDefaultTheme">Использовать тему по умолчанию *</string>
     <string name="NightMode">Ночной режим</string>
@@ -59,7 +59,7 @@
     <string name="ApplySuggestion">Ок</string>
     <string name="DoNotRemindAgain">Не напоминать</string>
     <string name="RemoveTitleEmoji">Убрать эмодзи из шапки</string>
-    <string name="NekoXProxy">Список прокси от NekoX</string>
+    <string name="NekoXProxy">Список прокси от VeloGram</string>
     <string name="PublicPrefix">Из списка</string>
     <string name="DisableChatAction">Не отправлять статус написания</string>
     <string name="FakeScreenshot">Симулировать скриншот</string>
@@ -87,7 +87,7 @@
     <string name="SortByUnmuted">Сначала со звуком</string>
     <string name="SortByUser">Сначала личные</string>
     <string name="SortByContacts">Сначала контакты</string>
-    <string name="NekoXPushService">Сервис уведомлений Nagram</string>
+    <string name="NekoXPushService">Сервис уведомлений VeloGram</string>
     <string name="EnablePushAlert">Включите сервис уведомлений</string>
     <string name="DisablePushAlert">Отключите сервис уведомлений</string>
     <string name="DisableUndo">Скрыть отмену действий</string>
@@ -170,7 +170,7 @@
     <string name="DisableDeveloperMode">Отключить режим разработчика</string>
     <string name="DeveloperSettings">Настройки разработчика</string>
     <string name="LoginSettings">Настройки входа</string>
-    <string name="NekoXFaq">ЧаВО Nagram (EN/CH)</string>
+    <string name="NekoXFaq">ЧаВО VeloGram (EN/CH)</string>
     <string name="TransSite">Платформа переводов</string>
     <string name="OpenKayChain">OpenPGP</string>
     <string name="OpenPGPApp">Провайдер OpenPGP</string>
@@ -236,7 +236,7 @@
     <string name="BackupSettings">Экспорт настроек</string>
     <string name="ImportSettings">Импорт настроек</string>
     <string name="ImportSettingsAlert">Перезаписать настройки\? Импорт настроек из ненадежных источников может привести к блокировке приложения.</string>
-    <string name="nekoXPaymentRemovedToast">Платежи через Telegram недоступны в NekoX.</string>
+    <string name="nekoXPaymentRemovedToast">Платежи через Telegram недоступны в VeloGram.</string>
     <string name="VersionUpdateTitle">Доступна новая версия</string>
     <string name="VersionUpdateVariantNotMatch">Невозможно определить вашу версию приложения.
 \nСкачайте обновление вручную.</string>
@@ -267,7 +267,7 @@
     <string name="rememberAllBackMessages">Запомнить все нажатые ответы</string>
     <string name="DisableInstantCamera">Скрыть превью с камеры в панели «Прикрепить»</string>
     <string name="showSeconds">Время с секундами</string>
-    <string name="AppUpdateNekoX">Обновить Nagram</string>
+    <string name="AppUpdateNekoX">Обновить VeloGram</string>
     <string name="NekoXUpdateTranslationHint">Нажмите, чтобы перевести журнал изменений</string>
     <string name="Name">Имя</string>
     <string name="channelAlias">Свои личные сообщения для сообщений от каналов</string>
@@ -279,7 +279,7 @@
     <string name="ConfirmSettings">Подтверждение</string>
     <string name="InteractionSettings">Взаимодействие</string>
     <string name="localPremium">Локальный Премиум</string>
-    <string name="nekoxPremiumGiftRemoved">Вы не можете подарить Premium в NekoX.</string>
+    <string name="nekoxPremiumGiftRemoved">Вы не можете подарить Premium в VeloGram.</string>
     <string name="ReactionSettings">Реакция</string>
     <string name="doubleTapAndReactions">Двойное нажатие</string>
     <string name="doubleTapShowReactionsMenu">Показать меню реакций</string>

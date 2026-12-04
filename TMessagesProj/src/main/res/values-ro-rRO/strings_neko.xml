@@ -28,7 +28,7 @@
     <string name="TransparentStatusBar">Bara de stare transparentă</string>
     <string name="EnableResidentNotification">Afișați o notificare rezidentă</string>
     <string name="DisableResidentNotification">Dezactivați notificare rezidentă</string>
-    <string name="NekogramRunning">Nekogram rulează</string>
+    <string name="NekogramRunning">VeloGram rulează</string>
     <string name="EventType">Set de pictograme din bară laterală</string>
     <string name="ChristmasHat">Arată pălăria de Crăciun în fiecare zi</string>
     <string name="ActionBarDecoration">Decorarea barei de titlu</string>
@@ -126,7 +126,7 @@
     <string name="disableSwipeToNextChannel">Dezactivează glisarea la următorul canal</string>
     <string name="disableChoosingSticker">Trimite tastarea în loc să alegi sticker</string>
     <string name="disableRemoteEmojiInteractions">Dezactivează interacțiunile emoji de la distanță</string>
-    <string name="enablePublicProxy">Proxy Public NekoX</string>
+    <string name="enablePublicProxy">Proxy Public VeloGram</string>
     <string name="autoUpdateSubInfo">Actualizare automată proxy-uri</string>
     <string name="hideSendAsChannel">Ascunde trimiterea ca canal</string>
     <string name="showSpoilersDirectly">Afișează direct mesajele Spoiler</string>
@@ -232,7 +232,7 @@
     <string name="PassQRNewPassword">Protejează acest cod QR cu o parolă</string>
     <string name="ConfirmNewPassword">Confirmare parolă</string>
     <string name="PassQRAbout">Salvează parola ca un cod QR criptat. Îl poți scana pentru a te autentifica pe un alt dispozitiv.</string>
-    <string name="PassQREncryption">Scanare cu Nagram pentru autentificare.</string>
+    <string name="PassQREncryption">Scanare cu VeloGram pentru autentificare.</string>
     <string name="InvalidPassQr">Invalid Passkey QR</string>
     <string name="PassQRPasswordTooShort">Parola trebuie să conțină cel puțin 8 caractere</string>
     <string name="PassQRPasswordWarning">Avertisment de securitate: această parolă este singurul lucru care vă protejează cheia. O parolă slabă poate fi spartă offline, deci amestecați majuscule, litere mici, numere și simboluri.</string>

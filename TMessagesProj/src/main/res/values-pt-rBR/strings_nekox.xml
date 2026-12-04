@@ -47,7 +47,7 @@
     <string name="TransToLang">Idioma de destino para tradução</string>
     <string name="TransInputToLang">Idioma de destino para tradução durante a digitação</string>
     <string name="More">Mais</string>
-    <string name="NekoXUpdatesChannel">Canal de Atualizações Nagram</string>
+    <string name="NekoXUpdatesChannel">Canal de Atualizações VeloGram</string>
     <string name="ShowIdAndDc">Mostrar ID / DC no perfil</string>
     <string name="UseDefaultTheme">Usar o tema padrão *</string>
     <string name="NightMode">Modo Noturno</string>
@@ -59,7 +59,7 @@
     <string name="ApplySuggestion">OK, Aplicar</string>
     <string name="DoNotRemindAgain">Não lembrar novamente</string>
     <string name="RemoveTitleEmoji">Remover emoji no título</string>
-    <string name="NekoXProxy">Proxy Público do NekoX</string>
+    <string name="NekoXProxy">Proxy Público do VeloGram</string>
     <string name="PublicPrefix">Público</string>
     <string name="DisableChatAction">Não enviar meu status de entrada</string>
     <string name="FakeScreenshot">Simular captura de tela</string>
@@ -87,9 +87,9 @@
     <string name="SortByUnmuted">Ordenar por Não silenciadas</string>
     <string name="SortByUser">Ordenar por Usuário</string>
     <string name="SortByContacts">Ordenar por Contatos</string>
-    <string name="NekoXPushService">Serviço de Notificação Nagram</string>
-    <string name="EnablePushAlert">Por favor, ative o \"Serviço de Notificação NekoX\"</string>
-    <string name="DisablePushAlert">Por favor, desative o \"Serviço de Notificação NekoX\"</string>
+    <string name="NekoXPushService">Serviço de Notificação VeloGram</string>
+    <string name="EnablePushAlert">Por favor, ative o \"Serviço de Notificação VeloGram\"</string>
+    <string name="DisablePushAlert">Por favor, desative o \"Serviço de Notificação VeloGram\"</string>
     <string name="DisableUndo">Desativar Desfazer</string>
     <string name="DisableSystemAccount">Desativar Conta do Sistema</string>
     <string name="FilterMenu">Menu de Filtro de Chats</string>
@@ -267,7 +267,7 @@
     <string name="rememberAllBackMessages">Lembrar de todas as respostas clicadas</string>
     <string name="DisableInstantCamera">Desativar câmera instantânea</string>
     <string name="showSeconds">Mostrar carimbo de data/hora em segundos</string>
-    <string name="AppUpdateNekoX">Atualizar Nagram</string>
+    <string name="AppUpdateNekoX">Atualizar VeloGram</string>
     <string name="NekoXUpdateTranslationHint">Toque para traduzir o histórico de alterações</string>
     <string name="Name">Nome</string>
     <string name="channelAlias">Apelidar canal</string>
@@ -279,7 +279,7 @@
     <string name="ConfirmSettings">Confirmação</string>
     <string name="InteractionSettings">Interação</string>
     <string name="localPremium">Premium local</string>
-    <string name="nekoxPremiumGiftRemoved">Presentear assinatura premium não está disponível no NekoX.</string>
+    <string name="nekoxPremiumGiftRemoved">Presentear assinatura premium não está disponível no VeloGram.</string>
     <string name="ReactionSettings">Reação</string>
     <string name="doubleTapAndReactions">Toque duplo</string>
     <string name="doubleTapShowReactionsMenu">Mostrar menu de reações</string>

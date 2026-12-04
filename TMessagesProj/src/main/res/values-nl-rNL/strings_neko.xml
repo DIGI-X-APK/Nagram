@@ -28,7 +28,7 @@
     <string name="TransparentStatusBar">Transparante statusbalk</string>
     <string name="EnableResidentNotification">Toon een melding in woning</string>
     <string name="DisableResidentNotification">Schakel melding resident uit</string>
-    <string name="NekogramRunning">Nekogram wordt uitgevoerd</string>
+    <string name="NekogramRunning">VeloGram wordt uitgevoerd</string>
     <string name="EventType">Sidebar icoon set</string>
     <string name="ChristmasHat">Toon santa hoed elke dag</string>
     <string name="ActionBarDecoration">Titelbalk decoratie</string>
@@ -126,7 +126,7 @@
     <string name="disableSwipeToNextChannel">Veeg naar volgende kanaal uitschakelen</string>
     <string name="disableChoosingSticker">Type verzenden in plaats van kiezen voor sticker</string>
     <string name="disableRemoteEmojiInteractions">Schakel emoji-interacties van externe zijde uit</string>
-    <string name="enablePublicProxy">NekoX Publieke Proxy</string>
+    <string name="enablePublicProxy">VeloGram Publieke Proxy</string>
     <string name="autoUpdateSubInfo">Proxy\'s automatisch bijwerken</string>
     <string name="hideSendAsChannel">Verbergen als kanaal</string>
     <string name="showSpoilersDirectly">Spoiler berichten direct weergeven</string>
@@ -232,7 +232,7 @@
     <string name="PassQRNewPassword">Bescherm deze QR-code met een wachtwoord</string>
     <string name="ConfirmNewPassword">Bevestig wachtwoord</string>
     <string name="PassQRAbout">Slaat je toegangscode op als een gecodeerde QR-code. Je kunt deze scannen om in te loggen op een ander apparaat.</string>
-    <string name="PassQREncryption">Scan met Nagram om in te loggen.</string>
+    <string name="PassQREncryption">Scan met VeloGram om in te loggen.</string>
     <string name="InvalidPassQr">Invalid Passkey QR</string>
     <string name="PassQRPasswordTooShort">Wachtwoord moet ten minste 8 tekens bevatten</string>
     <string name="PassQRPasswordWarning">Beveiligingswaarschuwing: dit wachtwoord is het enige dat je sleutel beschermt. Een zwak wachtwoord kan offline gescheurd worden, dus mix hoofdletters, kleine letters, cijfers en symbolen.</string>

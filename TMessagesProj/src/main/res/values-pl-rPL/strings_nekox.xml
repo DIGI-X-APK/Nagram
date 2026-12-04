@@ -47,7 +47,7 @@
     <string name="TransToLang">Język tłumaczenia wiadomości</string>
     <string name="TransInputToLang">Język tłum. w polu wprowadzania</string>
     <string name="More">Więcej</string>
-    <string name="NekoXUpdatesChannel">Kanał aktualizacji Nagram</string>
+    <string name="NekoXUpdatesChannel">Kanał aktualizacji VeloGram</string>
     <string name="ShowIdAndDc">Pokaż ID / DC w profilu</string>
     <string name="UseDefaultTheme">Użyj domyślnego motywu *</string>
     <string name="NightMode">Tryb nocny</string>
@@ -59,7 +59,7 @@
     <string name="ApplySuggestion">Zastosuj</string>
     <string name="DoNotRemindAgain">Nie powiadamiaj</string>
     <string name="RemoveTitleEmoji">Usuń emotikony w tytule</string>
-    <string name="NekoXProxy">Publiczny serwer proxy NekoX</string>
+    <string name="NekoXProxy">Publiczny serwer proxy VeloGram</string>
     <string name="PublicPrefix">Publiczny</string>
     <string name="DisableChatAction">Nie wysyłaj mojego statusu wprowadzania</string>
     <string name="FakeScreenshot">Symuluj zrzut ekranu</string>
@@ -87,9 +87,9 @@
     <string name="SortByUnmuted">Sortuj według niewyciszonych</string>
     <string name="SortByUser">Sortuj według użytkownika</string>
     <string name="SortByContacts">Sortuj według kontaktów</string>
-    <string name="NekoXPushService">Usługa Push Nagram</string>
-    <string name="EnablePushAlert">Proszę włączyć „Usługa Push NekoX”</string>
-    <string name="DisablePushAlert">Proszę wyłączyć „Usługa Push NekoX”</string>
+    <string name="NekoXPushService">Usługa Push VeloGram</string>
+    <string name="EnablePushAlert">Proszę włączyć „Usługa Push VeloGram”</string>
+    <string name="DisablePushAlert">Proszę wyłączyć „Usługa Push VeloGram”</string>
     <string name="DisableUndo">Wyłącz dymek przywracania usuniętego czatu</string>
     <string name="DisableSystemAccount">Wyłącz konta systemowe</string>
     <string name="FilterMenu">Menu filtrowania czatów</string>
@@ -267,7 +267,7 @@
     <string name="rememberAllBackMessages">Zapamiętaj wszystkie kliknięte odpowiedzi</string>
     <string name="DisableInstantCamera">Wyłącz natychmiastową kamerę</string>
     <string name="showSeconds">Pokaż znacznik czasu w sekundach</string>
-    <string name="AppUpdateNekoX">Aktualizacja Nagram</string>
+    <string name="AppUpdateNekoX">Aktualizacja VeloGram</string>
     <string name="NekoXUpdateTranslationHint">Naciśnij, aby przetłumaczyć dziennik zmian</string>
     <string name="Name">Nazwa</string>
     <string name="channelAlias">Alias kanału</string>
@@ -279,7 +279,7 @@
     <string name="ConfirmSettings">Potwierdzenia</string>
     <string name="InteractionSettings">Interakcje</string>
     <string name="localPremium">Lokalny Premium</string>
-    <string name="nekoxPremiumGiftRemoved">Prezent premium został usunięty w NekoX.</string>
+    <string name="nekoxPremiumGiftRemoved">Prezent premium został usunięty w VeloGram.</string>
     <string name="ReactionSettings">Reakcja</string>
     <string name="doubleTapAndReactions">Podwójne dotknięcie</string>
     <string name="doubleTapShowReactionsMenu">Pokaż menu reakcji</string>

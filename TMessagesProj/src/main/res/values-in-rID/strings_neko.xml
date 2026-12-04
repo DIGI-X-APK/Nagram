@@ -28,7 +28,7 @@
     <string name="TransparentStatusBar">Bilah status transparan</string>
     <string name="EnableResidentNotification">Menampilkan pemberitahuan lainnya</string>
     <string name="DisableResidentNotification">Sembunyikan pemberitahuan lainnya</string>
-    <string name="NekogramRunning">Nekogram sedang berjalan</string>
+    <string name="NekogramRunning">VeloGram sedang berjalan</string>
     <string name="EventType">Atur ikon pada bilah samping</string>
     <string name="ChristmasHat">Tampilkan topi natal setiap hari</string>
     <string name="ActionBarDecoration">Dekorasi Title Bar</string>
@@ -126,7 +126,7 @@
     <string name="disableSwipeToNextChannel">Matikan geser ke Channel selanjutnya</string>
     <string name="disableChoosingSticker">Kirim mengetik daripada memilih stiker</string>
     <string name="disableRemoteEmojiInteractions">Matikan interaksi emoji dari jarak jauh</string>
-    <string name="enablePublicProxy">Publik Proxy NekoX</string>
+    <string name="enablePublicProxy">Publik Proxy VeloGram</string>
     <string name="autoUpdateSubInfo">Perbarui proxy otomatis</string>
     <string name="hideSendAsChannel">Sembunyikan kirim sebagai channel</string>
     <string name="showSpoilersDirectly">Tampilkan teks spoiler secara langsung</string>
@@ -232,7 +232,7 @@
     <string name="PassQRNewPassword">Protect this QR code with a password</string>
     <string name="ConfirmNewPassword">Confirm Password</string>
     <string name="PassQRAbout">Saves your passkey as an encrypted QR code. You can scan it to log in on another device.</string>
-    <string name="PassQREncryption">Scan with Nagram to log in.</string>
+    <string name="PassQREncryption">Scan with VeloGram to log in.</string>
     <string name="InvalidPassQr">Invalid Passkey QR</string>
     <string name="PassQRPasswordTooShort">Password must be at least 8 characters</string>
     <string name="PassQRPasswordWarning">Security warning: this password is the only thing protecting your key. A weak password can be cracked offline, so mix uppercase, lowercase, numbers and symbols.</string>

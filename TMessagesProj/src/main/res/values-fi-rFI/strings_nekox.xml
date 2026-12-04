@@ -45,7 +45,7 @@
     <string name="TransToLang">Käännöksen kohdekieli</string>
     <string name="TransInputToLang">Käännössyötteen kohteen kieli</string>
     <string name="More">Lisää</string>
-    <string name="NekoXUpdatesChannel">Nagram Päivitykset Kanava</string>
+    <string name="NekoXUpdatesChannel">VeloGram Päivitykset Kanava</string>
     <string name="ShowIdAndDc">Näytä profiili ID / DC</string>
     <string name="UseDefaultTheme">Käytä oletusteemaa *</string>
     <string name="NightMode">Yötila</string>
@@ -85,9 +85,9 @@
     <string name="SortByUnmuted">Lajittele Mykistämättömien Mukaan</string>
     <string name="SortByUser">Järjestä Käyttäjän Mukaan</string>
     <string name="SortByContacts">Järjestä Yhteystietojen Mukaan</string>
-    <string name="NekoXPushService">Nagram Push Service</string>
-    <string name="EnablePushAlert">Ota käyttöön \"NekoX Push Service\"</string>
-    <string name="DisablePushAlert">Poista \"NekoX Push Service\" käytöstä</string>
+    <string name="NekoXPushService">VeloGram Push Service</string>
+    <string name="EnablePushAlert">Ota käyttöön \"VeloGram Push Service\"</string>
+    <string name="DisablePushAlert">Poista \"VeloGram Push Service\" käytöstä</string>
     <string name="DisableUndo">Poista Peruminen Käytöstä</string>
     <string name="DisableSystemAccount">Poista Järjestelmätili Käytöstä</string>
     <string name="FilterMenu">Dialogien Suodatinvalikko</string>
@@ -168,7 +168,7 @@
     <string name="DisableDeveloperMode">Poista Kehittäjätila Käytöstä</string>
     <string name="DeveloperSettings">Kehittäjän Asetukset</string>
     <string name="LoginSettings">Kirjautumisasetukset</string>
-    <string name="NekoXFaq">Nagramin UKK</string>
+    <string name="NekoXFaq">VeloGramin UKK</string>
     <string name="TransSite">Käännä Alusta</string>
     <string name="OpenKayChain">Openpgp- Asiakas</string>
     <string name="OpenPGPApp">OpenPGP Tarjoaja</string>
@@ -262,7 +262,7 @@
     <string name="rememberAllBackMessages">Muista kaikki klikkatut vastaukset</string>
     <string name="DisableInstantCamera">Poista pikakamera käytöstä</string>
     <string name="showSeconds">Näytä aikaleima sekunneissa</string>
-    <string name="AppUpdateNekoX">Päivitä Nagram</string>
+    <string name="AppUpdateNekoX">Päivitä VeloGram</string>
     <string name="NekoXUpdateTranslationHint">Paina kääntääksesi muutoslokin</string>
     <string name="Name">Nimi</string>
     <string name="channelAlias">Kanavan alias</string>
@@ -274,7 +274,7 @@
     <string name="ConfirmSettings">Vahvistus</string>
     <string name="InteractionSettings">Yhteisvaikutukset</string>
     <string name="localPremium">Paikallinen Premium</string>
-    <string name="nekoxPremiumGiftRemoved">Premium-lahja poistetaan NekoXissa.</string>
+    <string name="nekoxPremiumGiftRemoved">Premium-lahja poistetaan VeloGramissa.</string>
     <string name="ReactionSettings">Reaktio</string>
     <string name="doubleTapAndReactions">Kaksoisnapautus</string>
     <string name="doubleTapShowReactionsMenu">Näytä reaktiovalikko</string>

@@ -28,7 +28,7 @@
     <string name="TransparentStatusBar">Barra de status transparente</string>
     <string name="EnableResidentNotification">Mostrar uma notificação residente</string>
     <string name="DisableResidentNotification">Desabilitar notificação de residência</string>
-    <string name="NekogramRunning">Nekogram em execução</string>
+    <string name="NekogramRunning">VeloGram em execução</string>
     <string name="EventType">Conjunto de ícones barra lateral</string>
     <string name="ChristmasHat">Mostrar chapéu de santa todos os dias</string>
     <string name="ActionBarDecoration">Decoração da barra de título</string>
@@ -126,7 +126,7 @@
     <string name="disableSwipeToNextChannel">Desativar deslize para o próximo canal</string>
     <string name="disableChoosingSticker">Enviar digitação ao invés de escolher o sticker</string>
     <string name="disableRemoteEmojiInteractions">Desativar interações de emoji remotas</string>
-    <string name="enablePublicProxy">Proxy Público NekoX</string>
+    <string name="enablePublicProxy">Proxy Público VeloGram</string>
     <string name="autoUpdateSubInfo">Atualizar proxies automaticamente</string>
     <string name="hideSendAsChannel">Ocultar enviar como canal</string>
     <string name="showSpoilersDirectly">Exibir mensagens do Spoiler diretamente</string>
@@ -232,7 +232,7 @@
     <string name="PassQRNewPassword">Proteja este código QR com uma senha</string>
     <string name="ConfirmNewPassword">Confirmar senha</string>
     <string name="PassQRAbout">Salva sua senha como um código QR criptografado. Você pode digitalizá-la para fazer login em outro dispositivo.</string>
-    <string name="PassQREncryption">Escaneie com Nagrama para entrar.</string>
+    <string name="PassQREncryption">Escaneie com VeloGrama para entrar.</string>
     <string name="InvalidPassQr">Invalid Passkey QR</string>
     <string name="PassQRPasswordTooShort">A senha deve ter pelo menos 8 caracteres</string>
     <string name="PassQRPasswordWarning">Aviso de segurança: esta senha é a única coisa que protege a sua chave. Uma senha fraca pode ser quebrada off-line, então mistura maiúsculas, números e símbolos.</string>
