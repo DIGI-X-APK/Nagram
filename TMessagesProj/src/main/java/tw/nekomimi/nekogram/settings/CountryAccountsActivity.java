@@ -63,6 +63,7 @@ public class CountryAccountsActivity extends UniversalFragment {
         String phone;
         String name;
         String countryLabel;
+        TLRPC.User user;
     }
 
     private List<Entry> entries() {
@@ -92,6 +93,7 @@ public class CountryAccountsActivity extends UniversalFragment {
             entry.countryLabel = country == null ? "Unknown"
                     : country.flag() + " " + country.name;
             TLRPC.User user = config.getCurrentUser();
+            entry.user = user;
             if (user != null) {
                 String first = user.first_name == null ? "" : user.first_name;
                 String last = user.last_name == null ? "" : user.last_name;
@@ -112,13 +114,18 @@ public class CountryAccountsActivity extends UniversalFragment {
         items.add(UItem.asHeader(title + " (" + entries.size() + ")"));
         int current = UserConfig.selectedAccount;
         for (Entry entry : entries) {
-            String label = "+" + entry.phone;
-            if (entry.name != null && !entry.name.isEmpty()) {
-                label = entry.name + "  " + label;
+            UItem item;
+            if (entry.user != null) {
+                item = UItem.asProfileCell(entry.user);
+                item.id = ID_ACCOUNT_BASE + entry.account;
+                item.subtext = "+" + entry.phone
+                        + (entry.account == current ? "  •  current" : "");
+                item.object2 = entry;
+            } else {
+                item = UItem.asButton(ID_ACCOUNT_BASE + entry.account, "+" + entry.phone,
+                        entry.account == current ? "current" : "");
+                item.object = entry;
             }
-            UItem item = UItem.asButton(ID_ACCOUNT_BASE + entry.account, label,
-                    entry.account == current ? "current" : "");
-            item.object = entry;
             items.add(item);
         }
         items.add(UItem.asShadow("Tap an account to switch to it. Long-press to move it."));
@@ -126,8 +133,9 @@ public class CountryAccountsActivity extends UniversalFragment {
 
     @Override
     protected void onClick(UItem item, View view, int position, float x, float y) {
-        if (item.id >= ID_ACCOUNT_BASE && item.object instanceof Entry) {
-            int account = ((Entry) item.object).account;
+        Object entryObject = item.object instanceof Entry ? item.object : item.object2;
+        if (item.id >= ID_ACCOUNT_BASE && entryObject instanceof Entry) {
+            int account = ((Entry) entryObject).account;
             if (LaunchActivity.instance != null) {
                 LaunchActivity.instance.switchToAccount(account, true);
             }
@@ -136,15 +144,16 @@ public class CountryAccountsActivity extends UniversalFragment {
 
     @Override
     protected boolean onLongClick(UItem item, View view, int position, float x, float y) {
-        if (item.id < ID_ACCOUNT_BASE || !(item.object instanceof Entry)
+        Object entryObject = item.object instanceof Entry ? item.object : item.object2;
+        if (item.id < ID_ACCOUNT_BASE || !(entryObject instanceof Entry)
                 || getParentActivity() == null) {
             return false;
         }
-        Entry entry = (Entry) item.object;
+        Entry entry = (Entry) entryObject;
         boolean inUsed = USED_ISO.equals(iso);
         String moveLabel = inUsed
                 ? "Move to " + entry.countryLabel
-                : "Move to Used Accounts";
+                : "⭐ Move to Used Accounts";
         new android.app.AlertDialog.Builder(getParentActivity())
                 .setTitle("+" + entry.phone)
                 .setItems(new CharSequence[]{moveLabel}, (dialog, which) -> {

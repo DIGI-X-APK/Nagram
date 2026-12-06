@@ -14329,8 +14329,8 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
                         String countryLabel = veloCountry == null ? "Unknown"
                                 : veloCountry.flag() + " " + veloCountry.name;
                         detailCell.setTextAndValue(
-                                used ? "Move to " + countryLabel : "Move to Used Accounts",
-                                used ? "Used Accounts" : countryLabel, false);
+                                used ? "Move to " + countryLabel : "⭐ Move to Used Accounts",
+                                used ? "⭐ Used Accounts" : countryLabel, false);
                     } else if (position == phoneRow) {
                         String text;
                         TLRPC.User user = getMessagesController().getUser(userId);
@@ -14357,7 +14357,7 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
                                 phoneLabel = phoneLabel + " • " + veloCountry.name;
                             }
                             if (CountryAccountsActivity.usedPhones().contains(phoneNumber)) {
-                                phoneLabel = phoneLabel + " • Used Accounts";
+                                phoneLabel = phoneLabel + " • ⭐ Used Accounts";
                             }
                         }
                         detailCell.setTextAndValue(text, phoneLabel, false);

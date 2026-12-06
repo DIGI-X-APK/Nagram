@@ -102,8 +102,8 @@ public class IaSettingsActivity extends UniversalFragment implements ProfileSetu
         }
         items.add(UItem.asHeader("Accounts by country (" + phones.size() + ")"));
         UItem usedItem = UItem.asButton(ID_COUNTRY_BASE - 1, R.drawable.account_check,
-                "Used Accounts", String.valueOf(usedCount));
-        usedItem.object = new String[]{CountryAccountsActivity.USED_ISO, "Used Accounts"};
+                "⭐ Used Accounts", String.valueOf(usedCount));
+        usedItem.object = new String[]{CountryAccountsActivity.USED_ISO, "⭐ Used Accounts"};
         items.add(usedItem);
         Map<String, Integer> counts = new LinkedHashMap<>();
         Map<String, CountryUtil.Country> byKey = new LinkedHashMap<>();
