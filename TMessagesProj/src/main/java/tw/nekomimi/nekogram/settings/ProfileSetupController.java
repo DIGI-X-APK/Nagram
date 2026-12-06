@@ -271,6 +271,7 @@ public class ProfileSetupController {
         String bio;
         List<String> usernames = new ArrayList<>();
         boolean hasPhoto = false;
+        boolean hasUsername = false;
     }
 
     /** Starts a run for the current selection. Returns an error message, or null if started. */
@@ -480,6 +481,9 @@ public class ProfileSetupController {
                 AndroidUtilities.runOnUIThread(() -> {
                     boolean hasBio = false;
                     p.hasPhoto = accountHasPhoto(p.account);
+                    TLRPC.User self = UserConfig.getInstance(p.account).getCurrentUser();
+                    p.hasUsername = self != null && ((self.username != null && !self.username.isEmpty())
+                            || (self.usernames != null && !self.usernames.isEmpty()));
                     if (fullError == null && fullResponse instanceof TLRPC.TL_users_userFull) {
                         TLRPC.TL_users_userFull full = (TLRPC.TL_users_userFull) fullResponse;
                         if (full.full_user != null && full.full_user.about != null
@@ -487,9 +491,15 @@ public class ProfileSetupController {
                             hasBio = true;
                         }
                         for (TLRPC.User u : full.users) {
-                            if (u != null && u.self && u.photo != null
-                                    && !(u.photo instanceof TLRPC.TL_userProfilePhotoEmpty)) {
-                                p.hasPhoto = true;
+                            if (u != null && u.self) {
+                                if (u.photo != null
+                                        && !(u.photo instanceof TLRPC.TL_userProfilePhotoEmpty)) {
+                                    p.hasPhoto = true;
+                                }
+                                if ((u.username != null && !u.username.isEmpty())
+                                        || (u.usernames != null && !u.usernames.isEmpty())) {
+                                    p.hasUsername = true;
+                                }
                             }
                         }
                     }
@@ -516,6 +526,11 @@ public class ProfileSetupController {
     private void tryUsername(List<ProfileData> profiles, List<File> photos, int index,
                              int usernameIndex, int round) {
         ProfileData p = profiles.get(index);
+        if (p.hasUsername) {
+            // Already has a username: keep it.
+            setPhoto(profiles, photos, index);
+            return;
+        }
         if (usernameIndex >= p.usernames.size()) {
             if (round >= 2) {
                 failedCount++;
