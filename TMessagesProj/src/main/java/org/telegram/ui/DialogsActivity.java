@@ -614,6 +614,8 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
     private ActionBarMenuSubItem readItem;
     @Nullable
     private ActionBarMenuSubItem blockItem;
+    @Nullable
+    private ActionBarMenuSubItem selectAllItem;
 
     private float additionalFloatingTranslation;
     private float floatingButtonPanOffset;
@@ -735,6 +737,7 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
     private final static int add_to_folder = 109;
     private final static int remove_from_folder = 110;
     private final static int community_ungroup = 111;
+    private final static int select_all = 112;
 
     private final static int ARCHIVE_ITEM_STATE_PINNED = 0;
     private final static int ARCHIVE_ITEM_STATE_SHOWED = 1;
@@ -4081,6 +4084,8 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
                         undoView.showWithAction(did, UndoView.ACTION_REMOVED_FROM_FOLDER, neverShow.size(), filter, null, null);
                     }
                     hideActionMode(false);
+                } else if (id == select_all) {
+                    selectAllDialogsSmart();
                 } else if (id == pin || id == read || id == delete || id == clear || id == mute || id == archive || id == block || id == archive2 || id == pin2) {
                     performSelectedDialogsAction(selectedDialogs, id, true, false);
                 }
@@ -6832,6 +6837,10 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
 
         ActionBarMenuItem otherItem = actionMode.addItemWithWidth(0, R.drawable.ic_ab_other, dp(48), LocaleController.getString(R.string.AccDescrMoreOptions));
         actionMode.addView(new View(getContext()), LayoutHelper.createLinear(5, LayoutHelper.MATCH_PARENT));
+        selectAllItem = otherItem.addSubItem(select_all, R.drawable.msg_select, LocaleController.getString(R.string.SelectAll));
+        if (onlySelect || searching) {
+            selectAllItem.setVisibility(View.GONE);
+        }
         archiveItem = otherItem.addSubItem(archive, R.drawable.msg_archive, LocaleController.getString(R.string.Archive));
         pin2Item = otherItem.addSubItem(pin2, R.drawable.msg_pin, LocaleController.getString(R.string.DialogPin));
         addToFolderItem = otherItem.addSubItem(add_to_folder, R.drawable.msg_addfolder, LocaleController.getString(R.string.FilterAddTo));
@@ -6852,6 +6861,53 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
         actionModeViews.add(otherItem);
 
         updateCounters(false);
+    }
+
+    /**
+     * Smart select all: only plain user chats (bots included) that can be
+     * deleted/blocked. Channels, groups, the proxy sponsor (promo) dialog,
+     * Saved Messages, Telegram service and support accounts are skipped.
+     * Tapping again when everything eligible is selected clears the selection.
+     * There is no selection cap to raise; the 100 limit elsewhere is folder
+     * pagination, not selection.
+     */
+    private void selectAllDialogsSmart() {
+        if (viewPages == null || viewPages.length == 0 || viewPages[0].dialogsAdapter == null) {
+            return;
+        }
+        ArrayList<TLRPC.Dialog> dialogs = getDialogsArray(currentAccount,
+                viewPages[0].dialogsAdapter.getDialogsType(), folderId, dialogsListFrozen);
+        long selfUserId = getUserConfig().getClientUserId();
+        ArrayList<Long> eligible = new ArrayList<>();
+        for (TLRPC.Dialog dialog : dialogs) {
+            long dialogId = dialog.id;
+            if (!DialogObject.isUserDialog(dialogId)
+                    || dialogId == selfUserId
+                    || dialogId == 777000
+                    || dialogId == UserObject.VERIFY
+                    || getMessagesController().isPromoDialog(dialogId, false)) {
+                continue;
+            }
+            TLRPC.User user = getMessagesController().getUser(dialogId);
+            if (MessagesController.isSupportUser(user)) {
+                continue;
+            }
+            if (!eligible.contains(dialogId)) {
+                eligible.add(dialogId);
+            }
+        }
+        if (!eligible.isEmpty() && selectedDialogs.size() == eligible.size()
+                && selectedDialogs.containsAll(eligible)) {
+            selectedDialogs.clear();
+        } else {
+            selectedDialogs.clear();
+            selectedDialogs.addAll(eligible);
+        }
+        if (selectedDialogsCountTextView != null) {
+            selectedDialogsCountTextView.setNumber(selectedDialogs.size(), true);
+        }
+        updateCounters(false);
+        viewPages[0].dialogsAdapter.notifyDataSetChanged();
     }
 
     public void closeSearching() {

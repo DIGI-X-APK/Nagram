@@ -37,8 +37,8 @@ idea {
     }
 }
 
-def verName = APP_VERSION_NAME + "-velo5"
-def verCode = 1267
+def verName = APP_VERSION_NAME + "-velo6"
+def verCode = 1268
 
 
 def officialVer = APP_VERSION_NAME
@@ -124,6 +124,9 @@ if (!ksFile.exists()) {
     project.file("src/main/res/mipmap-${density}/ic_launcher_nagram_round.webp").bytes = legacy
     project.file("src/main/res/drawable-${density}/notification.webp").bytes =
         Base64.mimeDecoder.decode(project.file("icon/notification-${density}.webp.b64").text.trim())
+    // Transparent splash logo (white VELO on transparent), decoded the same way.
+    project.file("src/main/res/drawable-${density}/ic_splash_velogram.png").bytes =
+        Base64.mimeDecoder.decode(project.file("icon/ic_splash_velogram-${density}.png.b64").text.trim())
 }
 def wordmark = project.file("src/main/res/drawable-xxxhdpi/velogram_wordmark.png")
 wordmark.parentFile.mkdirs()
