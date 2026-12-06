@@ -90,13 +90,27 @@ public class IaSettingsActivity extends UniversalFragment implements ProfileSetu
 
         items.add(UItem.asHeader("Accounts"));
         items.add(UItem.asButton(ID_EXPORT, R.drawable.msg_share, "Export accounts number"));
-        items.add(UItem.asShadow(null));
+        items.add(UItem.asShadow("Export all logged-in numbers as a sorted text file."));
 
         List<String> phones = loggedInPhones();
+        java.util.Set<String> used = CountryAccountsActivity.usedPhones();
+        int usedCount = 0;
+        for (String phone : phones) {
+            if (used.contains(phone)) {
+                usedCount++;
+            }
+        }
         items.add(UItem.asHeader("Accounts by country (" + phones.size() + ")"));
+        UItem usedItem = UItem.asButton(ID_COUNTRY_BASE - 1, R.drawable.account_check,
+                "Used Accounts", String.valueOf(usedCount));
+        usedItem.object = new String[]{CountryAccountsActivity.USED_ISO, "Used Accounts"};
+        items.add(usedItem);
         Map<String, Integer> counts = new LinkedHashMap<>();
         Map<String, CountryUtil.Country> byKey = new LinkedHashMap<>();
         for (String phone : phones) {
+            if (used.contains(phone)) {
+                continue;
+            }
             CountryUtil.Country country = CountryUtil.byPhone(phone);
             String key = country == null ? "?" : country.iso;
             counts.put(key, counts.containsKey(key) ? counts.get(key) + 1 : 1);
@@ -125,7 +139,7 @@ public class IaSettingsActivity extends UniversalFragment implements ProfileSetu
             exportNumbers();
         } else if (item.id == ID_PROFILE_GENERATOR) {
             presentFragment(new ProfileGeneratorActivity());
-        } else if (item.id >= ID_COUNTRY_BASE && item.object instanceof String[]) {
+        } else if (item.id >= ID_COUNTRY_BASE - 1 && item.object instanceof String[]) {
             String[] country = (String[]) item.object;
             presentFragment(new CountryAccountsActivity(country[0], country[1]));
         }

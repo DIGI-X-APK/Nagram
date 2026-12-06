@@ -1,7 +1,10 @@
 package tw.nekomimi.nekogram.settings;
 
+import android.content.Context;
+import android.content.SharedPreferences;
 import android.view.View;
 
+import org.telegram.messenger.ApplicationLoader;
 import org.telegram.messenger.UserConfig;
 import org.telegram.tgnet.TLRPC;
 import org.telegram.ui.Components.UItem;
@@ -11,7 +14,9 @@ import org.telegram.ui.LaunchActivity;
 
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 
 import tw.nekomimi.nekogram.utils.CountryUtil;
 
@@ -33,10 +38,31 @@ public class CountryAccountsActivity extends UniversalFragment {
         return title;
     }
 
+    public static final String USED_ISO = "USED";
+
+    public static Set<String> usedPhones() {
+        SharedPreferences prefs = ApplicationLoader.applicationContext
+                .getSharedPreferences("ia_profile_setup", Context.MODE_PRIVATE);
+        return new HashSet<>(prefs.getStringSet("used_phones", new HashSet<>()));
+    }
+
+    public static void setUsed(String phone, boolean used) {
+        Set<String> set = usedPhones();
+        if (used) {
+            set.add(phone);
+        } else {
+            set.remove(phone);
+        }
+        ApplicationLoader.applicationContext
+                .getSharedPreferences("ia_profile_setup", Context.MODE_PRIVATE)
+                .edit().putStringSet("used_phones", set).apply();
+    }
+
     private static class Entry {
         int account;
         String phone;
         String name;
+        String countryLabel;
     }
 
     private List<Entry> entries() {
@@ -52,12 +78,19 @@ public class CountryAccountsActivity extends UniversalFragment {
             }
             CountryUtil.Country country = CountryUtil.byPhone(phone);
             String accountIso = country == null ? "?" : country.iso;
-            if (!accountIso.equals(iso)) {
+            boolean isUsed = usedPhones().contains(phone);
+            if (USED_ISO.equals(iso)) {
+                if (!isUsed) {
+                    continue;
+                }
+            } else if (!accountIso.equals(iso) || isUsed) {
                 continue;
             }
             Entry entry = new Entry();
             entry.account = a;
             entry.phone = phone;
+            entry.countryLabel = country == null ? "Unknown"
+                    : country.flag() + " " + country.name;
             TLRPC.User user = config.getCurrentUser();
             if (user != null) {
                 String first = user.first_name == null ? "" : user.first_name;
@@ -85,16 +118,16 @@ public class CountryAccountsActivity extends UniversalFragment {
             }
             UItem item = UItem.asButton(ID_ACCOUNT_BASE + entry.account, label,
                     entry.account == current ? "current" : "");
-            item.object = entry.account;
+            item.object = entry;
             items.add(item);
         }
-        items.add(UItem.asShadow("Tap an account to switch to it."));
+        items.add(UItem.asShadow("Tap an account to switch to it. Long-press to move it."));
     }
 
     @Override
     protected void onClick(UItem item, View view, int position, float x, float y) {
-        if (item.id >= ID_ACCOUNT_BASE && item.object instanceof Integer) {
-            int account = (Integer) item.object;
+        if (item.id >= ID_ACCOUNT_BASE && item.object instanceof Entry) {
+            int account = ((Entry) item.object).account;
             if (LaunchActivity.instance != null) {
                 LaunchActivity.instance.switchToAccount(account, true);
             }
@@ -103,6 +136,24 @@ public class CountryAccountsActivity extends UniversalFragment {
 
     @Override
     protected boolean onLongClick(UItem item, View view, int position, float x, float y) {
-        return false;
+        if (item.id < ID_ACCOUNT_BASE || !(item.object instanceof Entry)
+                || getParentActivity() == null) {
+            return false;
+        }
+        Entry entry = (Entry) item.object;
+        boolean inUsed = USED_ISO.equals(iso);
+        String moveLabel = inUsed
+                ? "Move to " + entry.countryLabel
+                : "Move to Used Accounts";
+        new android.app.AlertDialog.Builder(getParentActivity())
+                .setTitle("+" + entry.phone)
+                .setItems(new CharSequence[]{moveLabel}, (dialog, which) -> {
+                    setUsed(entry.phone, !inUsed);
+                    if (listView != null && listView.adapter != null) {
+                        listView.adapter.update(true);
+                    }
+                })
+                .show();
+        return true;
     }
 }
