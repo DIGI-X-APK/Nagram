@@ -71,6 +71,7 @@ public class ProfileSetupController {
     private final Set<Integer> selected = new HashSet<>();
 
     private volatile boolean running = false;
+    private volatile boolean stopRequested = false;
     private volatile boolean importing = false;
     private volatile int total = 0;
     private volatile int current = 0;
@@ -302,6 +303,7 @@ public class ProfileSetupController {
             return "Not enough photos: " + photos.size() + " photos, " + photosNeeded + " accounts without a photo";
         }
         running = true;
+        stopRequested = false;
         total = accounts.size();
         current = 0;
         doneCount = 0;
@@ -326,6 +328,14 @@ public class ProfileSetupController {
             }
         }).start();
         return null;
+    }
+
+    public void stop() {
+        if (!running) {
+            return;
+        }
+        stopRequested = true;
+        finish("stopped: " + doneCount + " of " + total + " accounts set up");
     }
 
     private void finish(String finalStatus) {
@@ -463,12 +473,18 @@ public class ProfileSetupController {
     }
 
     private void applyNext(List<ProfileData> profiles, List<File> photos, int index) {
+        if (stopRequested) {
+            return;
+        }
         if (index >= profiles.size()) {
             finish("done: " + doneCount + " of " + profiles.size() + " accounts set up, "
                     + photoFiles().size() + " photos left");
             return;
         }
         ProfileData p = profiles.get(index);
+        // Sleeping accounts have no live connection yet; wake this one first,
+        // otherwise its requests never complete and the run looks stuck.
+        ApplicationLoader.ensureAccountLoaded(p.account);
         current = index + 1;
         status = "setting up " + (index + 1) + " of " + profiles.size() + " (+" + p.phone + ")...";
         notifyChanged();
@@ -525,6 +541,9 @@ public class ProfileSetupController {
 
     private void tryUsername(List<ProfileData> profiles, List<File> photos, int index,
                              int usernameIndex, int round) {
+        if (stopRequested) {
+            return;
+        }
         ProfileData p = profiles.get(index);
         if (p.hasUsername) {
             // Already has a username: keep it.
@@ -586,6 +605,9 @@ public class ProfileSetupController {
     }
 
     private void setPhoto(List<ProfileData> profiles, List<File> photos, int index) {
+        if (stopRequested) {
+            return;
+        }
         ProfileData p = profiles.get(index);
         if (p.hasPhoto) {
             // Already has a profile photo: keep it, do not consume an imported photo.

@@ -169,6 +169,10 @@ public class ProfileGeneratorActivity extends UniversalFragment implements Profi
             background.setCornerRadius(AndroidUtilities.dp(12));
             applyButton.setBackground(background);
             applyButton.setOnClickListener(v -> {
+                if (controller.isRunning()) {
+                    controller.stop();
+                    return;
+                }
                 String error = controller.start();
                 if (error != null) {
                     Toast.makeText(ApplicationLoader.applicationContext, error, Toast.LENGTH_LONG).show();
@@ -192,9 +196,9 @@ public class ProfileGeneratorActivity extends UniversalFragment implements Profi
             return;
         }
         if (controller.isRunning()) {
-            applyButton.setText("Working...");
-            applyButton.setAlpha(0.55f);
-            applyButton.setEnabled(false);
+            applyButton.setText("Stop");
+            applyButton.setAlpha(1.0f);
+            applyButton.setEnabled(true);
         } else {
             applyButton.setText("Apply to selected accounts (" + controller.getSelected().size() + ")");
             applyButton.setAlpha(1.0f);
