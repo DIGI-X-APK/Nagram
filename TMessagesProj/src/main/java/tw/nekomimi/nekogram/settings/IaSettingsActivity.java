@@ -8,6 +8,7 @@ import android.view.View;
 import androidx.core.content.FileProvider;
 
 import org.telegram.messenger.AndroidUtilities;
+import org.telegram.messenger.R;
 import org.telegram.messenger.ApplicationLoader;
 import org.telegram.messenger.UserConfig;
 import org.telegram.ui.Components.UItem;
@@ -30,6 +31,7 @@ public class IaSettingsActivity extends UniversalFragment implements ProfileSetu
 
     private static final int ID_EXPORT = 1;
     private static final int ID_PROFILE_GENERATOR = 2;
+    private static final int ID_COUNTRY_BASE = 100;
 
     private final ProfileSetupController controller = ProfileSetupController.getInstance();
 
@@ -83,11 +85,11 @@ public class IaSettingsActivity extends UniversalFragment implements ProfileSetu
         } else {
             generatorValue = controller.pendingAccounts().size() + " to set up";
         }
-        items.add(UItem.asButton(ID_PROFILE_GENERATOR, "Profile Generator", generatorValue));
+        items.add(UItem.asButton(ID_PROFILE_GENERATOR, R.drawable.filled_profile_edit_24, "Profile Generator", generatorValue));
         items.add(UItem.asShadow("Set name, username, bio and profile photo for many accounts at once."));
 
         items.add(UItem.asHeader("Accounts"));
-        items.add(UItem.asButton(ID_EXPORT, "export accounts number"));
+        items.add(UItem.asButton(ID_EXPORT, R.drawable.msg_share, "Export accounts number"));
         items.add(UItem.asShadow(null));
 
         List<String> phones = loggedInPhones();
@@ -104,10 +106,15 @@ public class IaSettingsActivity extends UniversalFragment implements ProfileSetu
         }
         List<Map.Entry<String, Integer>> entries = new ArrayList<>(counts.entrySet());
         Collections.sort(entries, (e1, e2) -> e2.getValue().compareTo(e1.getValue()));
+        int countryIndex = 0;
         for (Map.Entry<String, Integer> entry : entries) {
             CountryUtil.Country country = byKey.get(entry.getKey());
             String label = country == null ? "Unknown" : country.flag() + " " + country.name + " (+" + country.callingCode + ")";
-            items.add(UItem.asButton(0, label, String.valueOf(entry.getValue())));
+            UItem item = UItem.asButton(ID_COUNTRY_BASE + countryIndex, label,
+                    String.valueOf(entry.getValue()));
+            item.object = new String[]{entry.getKey(), label};
+            items.add(item);
+            countryIndex++;
         }
         items.add(UItem.asShadow(null));
     }
@@ -118,6 +125,9 @@ public class IaSettingsActivity extends UniversalFragment implements ProfileSetu
             exportNumbers();
         } else if (item.id == ID_PROFILE_GENERATOR) {
             presentFragment(new ProfileGeneratorActivity());
+        } else if (item.id >= ID_COUNTRY_BASE && item.object instanceof String[]) {
+            String[] country = (String[]) item.object;
+            presentFragment(new CountryAccountsActivity(country[0], country[1]));
         }
     }
 

@@ -17,6 +17,7 @@ import android.widget.Toast;
 
 import org.telegram.messenger.AndroidUtilities;
 import org.telegram.messenger.ApplicationLoader;
+import org.telegram.messenger.R;
 import org.telegram.messenger.UserConfig;
 import org.telegram.ui.ActionBar.Theme;
 import org.telegram.ui.Components.LayoutHelper;
@@ -49,6 +50,7 @@ public class ProfileGeneratorActivity extends UniversalFragment implements Profi
     private TextView progressCount;
     private TextView progressStatus;
     private ProgressBar progressBar;
+    private TextView applyButton;
 
     @Override
     protected CharSequence getTitle() {
@@ -71,6 +73,7 @@ public class ProfileGeneratorActivity extends UniversalFragment implements Profi
     public void onProfileSetupChanged() {
         AndroidUtilities.runOnUIThread(() -> {
             updateProgressCard();
+            updateApplyButton();
             if (listView != null && listView.adapter != null) {
                 listView.adapter.update(true);
             }
@@ -85,6 +88,7 @@ public class ProfileGeneratorActivity extends UniversalFragment implements Profi
             progressCard.setPadding(pad, AndroidUtilities.dp(14), pad, AndroidUtilities.dp(14));
             GradientDrawable background = new GradientDrawable();
             background.setColor(Theme.getColor(Theme.key_windowBackgroundWhite));
+            background.setCornerRadius(AndroidUtilities.dp(14));
             progressCard.setBackground(background);
 
             LinearLayout titleRow = new LinearLayout(context);
@@ -151,6 +155,53 @@ public class ProfileGeneratorActivity extends UniversalFragment implements Profi
         progressStatus.setText(status);
     }
 
+    private View applyButtonView(Context context) {
+        if (applyButton == null) {
+            applyButton = new TextView(context);
+            applyButton.setGravity(Gravity.CENTER);
+            applyButton.setTextSize(16);
+            applyButton.setTypeface(Typeface.DEFAULT_BOLD);
+            applyButton.setTextColor(0xffffffff);
+            applyButton.setPadding(AndroidUtilities.dp(16), AndroidUtilities.dp(14),
+                    AndroidUtilities.dp(16), AndroidUtilities.dp(14));
+            GradientDrawable background = new GradientDrawable();
+            background.setColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlueHeader));
+            background.setCornerRadius(AndroidUtilities.dp(12));
+            applyButton.setBackground(background);
+            applyButton.setOnClickListener(v -> {
+                String error = controller.start();
+                if (error != null) {
+                    Toast.makeText(ApplicationLoader.applicationContext, error, Toast.LENGTH_LONG).show();
+                }
+            });
+        }
+        updateApplyButton();
+        android.widget.FrameLayout container = new android.widget.FrameLayout(context);
+        container.setPadding(AndroidUtilities.dp(14), AndroidUtilities.dp(10),
+                AndroidUtilities.dp(14), AndroidUtilities.dp(10));
+        if (applyButton.getParent() != null) {
+            ((android.view.ViewGroup) applyButton.getParent()).removeView(applyButton);
+        }
+        container.addView(applyButton, LayoutHelper.createFrame(
+                LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+        return container;
+    }
+
+    private void updateApplyButton() {
+        if (applyButton == null) {
+            return;
+        }
+        if (controller.isRunning()) {
+            applyButton.setText("Working...");
+            applyButton.setAlpha(0.55f);
+            applyButton.setEnabled(false);
+        } else {
+            applyButton.setText("Apply to selected accounts (" + controller.getSelected().size() + ")");
+            applyButton.setAlpha(1.0f);
+            applyButton.setEnabled(true);
+        }
+    }
+
     @Override
     protected void fillItems(ArrayList<UItem> items, UniversalAdapter adapter) {
         Context context = getContext();
@@ -162,21 +213,19 @@ public class ProfileGeneratorActivity extends UniversalFragment implements Profi
         items.add(UItem.asShadow(null));
 
         items.add(UItem.asHeader("Photos and AI"));
-        items.add(UItem.asButton(ID_IMPORT_ZIP, "import profile photos (.zip)",
+        items.add(UItem.asButton(ID_IMPORT_ZIP, R.drawable.filled_add_photo,
+                "Import profile photos (.zip)",
                 String.valueOf(controller.photoFiles().size())));
-        items.add(UItem.asButton(ID_API_KEY, "set AI API key",
+        items.add(UItem.asButton(ID_API_KEY, R.drawable.baseline_vpn_key_24,
+                "Set AI API key",
                 controller.getApiKey().isEmpty() ? "not set" : "set"));
         items.add(UItem.asShadow("Photos are used randomly and deleted after each successful setup. Import a new .zip when they run out."));
 
         List<Integer> pending = controller.pendingAccounts();
         items.add(UItem.asHeader("Accounts to set up (" + pending.size() + ")"));
-        items.add(UItem.asButton(ID_SELECT_ALL, "select all",
+        items.add(UItem.asButton(ID_SELECT_ALL, R.drawable.msg_select, "Select all",
                 controller.getSelected().size() + " selected"));
-        UItem apply = UItem.asButton(ID_APPLY,
-                controller.isRunning() ? "working..." : "apply to selected accounts",
-                String.valueOf(controller.getSelected().size()));
-        apply.enabled = !controller.isRunning();
-        items.add(apply);
+        items.add(UItem.asCustom(applyButtonView(context), 68));
         for (int account : pending) {
             String phone = UserConfig.getInstance(account).getClientPhone();
             CountryUtil.Country country = CountryUtil.byPhone(phone);
