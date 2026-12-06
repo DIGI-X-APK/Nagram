@@ -270,6 +270,7 @@ public class ProfileSetupController {
         String lastName;
         String bio;
         List<String> usernames = new ArrayList<>();
+        boolean hasPhoto = false;
     }
 
     /** Starts a run for the current selection. Returns an error message, or null if started. */
@@ -290,8 +291,14 @@ public class ProfileSetupController {
             return "Set the AI API key first";
         }
         List<File> photos = photoFiles();
-        if (photos.size() < accounts.size()) {
-            return "Not enough photos: " + photos.size() + " photos, " + accounts.size() + " accounts";
+        int photosNeeded = 0;
+        for (int account : accounts) {
+            if (!accountHasPhoto(account)) {
+                photosNeeded++;
+            }
+        }
+        if (photos.size() < photosNeeded) {
+            return "Not enough photos: " + photos.size() + " photos, " + photosNeeded + " accounts without a photo";
         }
         running = true;
         total = accounts.size();
@@ -448,6 +455,12 @@ public class ProfileSetupController {
         return result;
     }
 
+    private boolean accountHasPhoto(int account) {
+        TLRPC.User user = UserConfig.getInstance(account).getCurrentUser();
+        return user != null && user.photo != null
+                && !(user.photo instanceof TLRPC.TL_userProfilePhotoEmpty);
+    }
+
     private void applyNext(List<ProfileData> profiles, List<File> photos, int index) {
         if (index >= profiles.size()) {
             finish("done: " + doneCount + " of " + profiles.size() + " accounts set up, "
@@ -459,19 +472,44 @@ public class ProfileSetupController {
         status = "setting up " + (index + 1) + " of " + profiles.size() + " (+" + p.phone + ")...";
         notifyChanged();
 
-        TL_account.updateProfile req = new TL_account.updateProfile();
-        req.first_name = p.firstName;
-        req.last_name = p.lastName;
-        req.about = p.bio;
-        req.flags |= 1 | 2 | 4;
-        ConnectionsManager.getInstance(p.account).sendRequest(req, (response, error) ->
+        // Smart check first: keep an existing photo and an existing bio.
+        // Name and last name are always changed.
+        TLRPC.TL_users_getFullUser fullReq = new TLRPC.TL_users_getFullUser();
+        fullReq.id = new TLRPC.TL_inputUserSelf();
+        ConnectionsManager.getInstance(p.account).sendRequest(fullReq, (fullResponse, fullError) ->
                 AndroidUtilities.runOnUIThread(() -> {
-                    if (error != null) {
-                        failedCount++;
-                        applyNext(profiles, photos, index + 1);
-                        return;
+                    boolean hasBio = false;
+                    p.hasPhoto = accountHasPhoto(p.account);
+                    if (fullError == null && fullResponse instanceof TLRPC.TL_users_userFull) {
+                        TLRPC.TL_users_userFull full = (TLRPC.TL_users_userFull) fullResponse;
+                        if (full.full_user != null && full.full_user.about != null
+                                && !full.full_user.about.trim().isEmpty()) {
+                            hasBio = true;
+                        }
+                        for (TLRPC.User u : full.users) {
+                            if (u != null && u.self && u.photo != null
+                                    && !(u.photo instanceof TLRPC.TL_userProfilePhotoEmpty)) {
+                                p.hasPhoto = true;
+                            }
+                        }
                     }
-                    tryUsername(profiles, photos, index, 0, 0);
+                    TL_account.updateProfile req = new TL_account.updateProfile();
+                    req.first_name = p.firstName;
+                    req.last_name = p.lastName;
+                    req.flags |= 1 | 2;
+                    if (!hasBio) {
+                        req.about = p.bio;
+                        req.flags |= 4;
+                    }
+                    ConnectionsManager.getInstance(p.account).sendRequest(req, (response, error) ->
+                            AndroidUtilities.runOnUIThread(() -> {
+                                if (error != null) {
+                                    failedCount++;
+                                    applyNext(profiles, photos, index + 1);
+                                    return;
+                                }
+                                tryUsername(profiles, photos, index, 0, 0);
+                            }));
                 }));
     }
 
@@ -522,8 +560,23 @@ public class ProfileSetupController {
                 }));
     }
 
+    private void markDone(List<ProfileData> profiles, List<File> photos, int index) {
+        ProfileData p = profiles.get(index);
+        Set<String> done = donePhones();
+        done.add(p.phone);
+        prefs().edit().putStringSet("done_phones", done).apply();
+        selected.remove(p.account);
+        doneCount++;
+        applyNext(profiles, photos, index + 1);
+    }
+
     private void setPhoto(List<ProfileData> profiles, List<File> photos, int index) {
         ProfileData p = profiles.get(index);
+        if (p.hasPhoto) {
+            // Already has a profile photo: keep it, do not consume an imported photo.
+            markDone(profiles, photos, index);
+            return;
+        }
         if (photos.isEmpty()) {
             failedCount++;
             applyNext(profiles, photos, index + 1);
@@ -565,12 +618,7 @@ public class ProfileSetupController {
                                     }
                                     photos.remove(0);
                                     source.delete();
-                                    Set<String> done = donePhones();
-                                    done.add(p.phone);
-                                    prefs().edit().putStringSet("done_phones", done).apply();
-                                    selected.remove(p.account);
-                                    doneCount++;
-                                    applyNext(profiles, photos, index + 1);
+                                    markDone(profiles, photos, index);
                                 } else {
                                     failedCount++;
                                     applyNext(profiles, photos, index + 1);
