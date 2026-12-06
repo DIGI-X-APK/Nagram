@@ -381,6 +381,8 @@ import tw.nekomimi.nekogram.transtale.popupwrapper.CustomForumTabsPopupWrapper;
 import tw.nekomimi.nekogram.transtale.popupwrapper.ShareTargetPopupWrapper;
 import tw.nekomimi.nekogram.DatacenterActivity;
 import tw.nekomimi.nekogram.NekoConfig;
+import tw.nekomimi.nekogram.settings.CountryAccountsActivity;
+import tw.nekomimi.nekogram.utils.CountryUtil;
 import tw.nekomimi.nekogram.NekoXConfig;
 import tw.nekomimi.nekogram.parts.DialogTransKt;
 import tw.nekomimi.nekogram.settings.NekoSettingsActivity;
@@ -729,6 +731,7 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
     private int userInfoRow;
     private int channelInfoRow;
     private int usernameRow;
+    private int veloUsedRow;
     private int restrictionReasonRow;
     private int notificationsDividerRow;
     private int notificationsRow;
@@ -4595,6 +4598,18 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
                 onMemberClick(participant, false, view);
             } else if (position == addMemberRow) {
                 openAddMember();
+            } else if (position == veloUsedRow) {
+                TLRPC.User user = getMessagesController().getUser(userId);
+                if (user != null && user.phone != null && !user.phone.isEmpty()) {
+                    boolean used = CountryAccountsActivity.usedPhones().contains(user.phone);
+                    CountryAccountsActivity.setUsed(user.phone, !used);
+                    if (listAdapter != null) {
+                        if (phoneRow >= 0) {
+                            listAdapter.notifyItemChanged(phoneRow);
+                        }
+                        listAdapter.notifyItemChanged(veloUsedRow);
+                    }
+                }
             } else if (position == usernameRow) {
                 processOnClickOrPress(position, view, x, y);
             } else if (position == linkedCommunityRow) {
@@ -11414,6 +11429,7 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
         locationRow = -1;
         channelInfoRow = -1;
         usernameRow = -1;
+        veloUsedRow = -1;
         restrictionReasonRow = -1;
         settingsTimerRow = -1;
         settingsKeyRow = -1;
@@ -11617,6 +11633,9 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
                 }
                 if (user != null && username != null) {
                     usernameRow = rowCount++;
+                }
+                if (user != null && UserObject.isUserSelf(user)) {
+                    veloUsedRow = rowCount++;
                 }
                 if (userInfo != null) {
                     if (userInfo.birthday != null) {
@@ -14302,6 +14321,16 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
 
                             containsGift = !myProfile && today && !getMessagesController().premiumPurchaseBlocked();
                         }
+                    } else if (position == veloUsedRow) {
+                        TLRPC.User user = getMessagesController().getUser(userId);
+                        String phone = user == null ? null : user.phone;
+                        boolean used = phone != null && CountryAccountsActivity.usedPhones().contains(phone);
+                        CountryUtil.Country veloCountry = phone == null ? null : CountryUtil.byPhone(phone);
+                        String countryLabel = veloCountry == null ? "Unknown"
+                                : veloCountry.flag() + " " + veloCountry.name;
+                        detailCell.setTextAndValue(
+                                used ? "Move to " + countryLabel : "Move to Used Accounts",
+                                used ? "Used Accounts" : countryLabel, false);
                     } else if (position == phoneRow) {
                         String text;
                         TLRPC.User user = getMessagesController().getUser(userId);
@@ -14320,7 +14349,18 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
                             text = LocaleController.getString(R.string.PhoneHidden);
                         }
                         isFragmentPhoneNumber = phoneNumber != null && phoneNumber.matches("888\\d{8}");
-                        detailCell.setTextAndValue(text, LocaleController.getString(isFragmentPhoneNumber ? R.string.AnonymousNumber : R.string.PhoneMobile), false);
+                        String phoneLabel = LocaleController.getString(isFragmentPhoneNumber ? R.string.AnonymousNumber : R.string.PhoneMobile);
+                        if (phoneNumber != null && user != null && UserObject.isUserSelf(user)) {
+                            CountryUtil.Country veloCountry = CountryUtil.byPhone(phoneNumber);
+                            if (veloCountry != null) {
+                                text = veloCountry.flag() + " " + text;
+                                phoneLabel = phoneLabel + " • " + veloCountry.name;
+                            }
+                            if (CountryAccountsActivity.usedPhones().contains(phoneNumber)) {
+                                phoneLabel = phoneLabel + " • Used Accounts";
+                            }
+                        }
+                        detailCell.setTextAndValue(text, phoneLabel, false);
                     } else if (position == noteRow) {
                         final TLRPC.UserFull userInfo = getMessagesController().getUserFull(userId);
                         if (userInfo == null) return;
@@ -15202,7 +15242,7 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
             if (position == infoHeaderRow || position == membersHeaderRow || position == settingsSectionRow2 ||
                     position == numberSectionRow || position == helpHeaderRow || position == debugHeaderRow || position == botPermissionsHeader) {
                 return VIEW_TYPE_HEADER;
-            } else if (position == phoneRow || position == locationRow || position == numberRow || position == birthdayRow || position == restrictionReasonRow) {
+            } else if (position == phoneRow || position == veloUsedRow || position == locationRow || position == numberRow || position == birthdayRow || position == restrictionReasonRow) {
                 return VIEW_TYPE_TEXT_DETAIL;
             } else if (position == usernameRow || position == setUsernameRow) {
                 return VIEW_TYPE_TEXT_DETAIL_MULTILINE;
