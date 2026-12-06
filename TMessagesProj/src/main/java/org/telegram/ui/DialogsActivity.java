@@ -14514,7 +14514,7 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
         avatarDrawable.setInfo(user);
 
         btn.setLayoutDirection(View.LAYOUT_DIRECTION_LTR);
-        final EmojiTextView flagView = new EmojiTextView(getContext());
+        final android.widget.TextView flagView = new android.widget.TextView(getContext());
         flagView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 16);
         flagView.setText(user == null ? "" : CountryUtil.flagForPhone(user.phone));
         btn.addView(flagView, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, Gravity.CENTER_VERTICAL, 10, 0, 0, 0));
