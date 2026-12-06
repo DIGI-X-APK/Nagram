@@ -757,22 +757,33 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
                 }
             }
             if (overflowContainer.getChildCount() > 0) {
-                accountsContainer.addView(overflowContainer, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
-                final CollapseTextCell collapseButton = new CollapseTextCell(fragment.getContext(), fragment.getResourceProvider());
                 final boolean[] collapsed = {isAccountListCollapsed()};
                 overflowContainer.setVisibility(collapsed[0] ? View.GONE : View.VISIBLE);
-                collapseButton.set(
-                        getString(collapsed[0] ? R.string.ShowMore : R.string.ShowLess),
-                        collapsed[0]);
-                collapseButton.setBackground(Theme.createRadSelectorDrawable(fragment.getThemedColor(Theme.key_listSelector), 0, 0));
-                collapseButton.setOnClickListener(v -> {
+                final CollapseTextCell collapseButtonTop = new CollapseTextCell(fragment.getContext(), fragment.getResourceProvider());
+                final CollapseTextCell collapseButton = new CollapseTextCell(fragment.getContext(), fragment.getResourceProvider());
+                View.OnClickListener collapseClick = v -> {
                     collapsed[0] = !collapsed[0];
                     setAccountListCollapsed(collapsed[0]);
                     collapseButton.set(
                             getString(collapsed[0] ? R.string.ShowMore : R.string.ShowLess),
                             collapsed[0]);
+                    collapseButtonTop.set(
+                            getString(collapsed[0] ? R.string.ShowMore : R.string.ShowLess),
+                            collapsed[0]);
                     animateAccountOverflow(o, accountsContainer, overflowContainer, collapseButton, !collapsed[0]);
-                });
+                };
+                collapseButtonTop.set(
+                        getString(collapsed[0] ? R.string.ShowMore : R.string.ShowLess),
+                        collapsed[0]);
+                collapseButtonTop.setBackground(Theme.createRadSelectorDrawable(fragment.getThemedColor(Theme.key_listSelector), 0, 0));
+                collapseButtonTop.setOnClickListener(collapseClick);
+                accountsContainer.addView(collapseButtonTop, 0, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 46));
+                accountsContainer.addView(overflowContainer, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+                collapseButton.set(
+                        getString(collapsed[0] ? R.string.ShowMore : R.string.ShowLess),
+                        collapsed[0]);
+                collapseButton.setBackground(Theme.createRadSelectorDrawable(fragment.getThemedColor(Theme.key_listSelector), 0, 0));
+                collapseButton.setOnClickListener(collapseClick);
                 accountsContainer.addView(collapseButton, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 46));
             }
             o.addView(accountsContainer, LayoutHelper.createLinear(230, LayoutHelper.WRAP_CONTENT));

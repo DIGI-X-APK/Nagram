@@ -816,6 +816,13 @@ public class SettingsActivity extends BaseFragment implements NotificationCenter
         if (accountNumbers.size() > 0) {
             items.add(UItem.asHeader(getString(R.string.SettingsAccounts)));
             final boolean accountsCollapsed = MainTabsActivity.isAccountListCollapsed();
+            if (accountNumbers.size() > COLLAPSED_ACCOUNT_COUNT) {
+                items.add(UItem.asShadowCollapseButton(
+                                ACCOUNT_COLLAPSE_ID,
+                                getString(accountsCollapsed ? R.string.ShowMore : R.string.ShowLess))
+                        .setCollapsed(accountsCollapsed)
+                        .onBind(view -> ((CollapseTextCell) view).setCentered(true)));
+            }
             final int accountsCount = accountsCollapsed
                     ? Math.min(COLLAPSED_ACCOUNT_COUNT, accountNumbers.size())
                     : accountNumbers.size();

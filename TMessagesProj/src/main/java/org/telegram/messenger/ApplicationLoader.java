@@ -56,6 +56,9 @@ import java.io.File;
 import java.util.Locale;
 
 import java.util.LinkedList;
+import java.util.HashSet;
+import java.util.Set;
+import java.util.Collections;
 
 import tw.nekomimi.nekogram.NekoConfig;
 import tw.nekomimi.nekogram.helpers.AnalyticsHelper;
@@ -280,14 +283,22 @@ public class ApplicationLoader extends Application {
         }
 
         LinkedList<Runnable> postRun = new LinkedList<>();
+        Set<String> usedPhones = applicationContext
+                .getSharedPreferences("ia_profile_setup", Context.MODE_PRIVATE)
+                .getStringSet("used_phones", Collections.emptySet());
         for (int a : SharedConfig.activeAccounts) {
             final int finalA = a;
-            Runnable initRunnable = () -> loadAccount(finalA);
             if (finalA == UserConfig.selectedAccount) {
-                initRunnable.run();
+                loadAccount(finalA);
                 ChatThemeController.getInstance(finalA);
+                continue;
             }
-            else postRun.add(initRunnable);
+            UserConfig inst = UserConfig.getInstance(finalA);
+            inst.loadConfig();
+            if (inst.isClientActivated() && usedPhones.contains(inst.getClientPhone())) {
+                postRun.add(() -> loadAccount(finalA));
+            }
+            // Other accounts stay asleep until opened (see ensureAccountLoaded).
         }
         for (Runnable runnable : postRun) {
             Utilities.stageQueue.postRunnable(runnable);
@@ -299,7 +310,17 @@ public class ApplicationLoader extends Application {
         }
     }
 
+    private static final Set<Integer> loadedAccounts =
+            Collections.synchronizedSet(new HashSet<>());
+
+    public static void ensureAccountLoaded(int account) {
+        if (!loadedAccounts.contains(account)) {
+            loadAccount(account);
+        }
+    }
+
     public static void loadAccount(int account) {
+        loadedAccounts.add(account);
         UserConfig inst = UserConfig.getInstance(account);
         inst.loadConfig();
         if (!inst.isClientActivated()) {
