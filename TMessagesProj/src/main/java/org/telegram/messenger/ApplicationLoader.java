@@ -282,26 +282,12 @@ public class ApplicationLoader extends Application {
             e.printStackTrace();
         }
 
-        LinkedList<Runnable> postRun = new LinkedList<>();
-        Set<String> usedPhones = applicationContext
-                .getSharedPreferences("ia_profile_setup", Context.MODE_PRIVATE)
-                .getStringSet("used_phones", Collections.emptySet());
+        // Like upstream Telegram / Telegraph: load every active account at
+        // startup, so switching accounts is instant and dialogs are already
+        // in memory. No account sleeps.
         for (int a : SharedConfig.activeAccounts) {
-            final int finalA = a;
-            if (finalA == UserConfig.selectedAccount) {
-                loadAccount(finalA);
-                ChatThemeController.getInstance(finalA);
-                continue;
-            }
-            UserConfig inst = UserConfig.getInstance(finalA);
-            inst.loadConfig();
-            if (inst.isClientActivated() && usedPhones.contains(inst.getClientPhone())) {
-                postRun.add(() -> loadAccount(finalA));
-            }
-            // Other accounts stay asleep until opened (see ensureAccountLoaded).
-        }
-        for (Runnable runnable : postRun) {
-            Utilities.stageQueue.postRunnable(runnable);
+            loadAccount(a);
+            ChatThemeController.getInstance(a);
         }
         // init fcm
         initPushServices();
