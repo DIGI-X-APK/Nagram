@@ -10,7 +10,7 @@ from pyrogram.types import InputMediaDocument, Message
 
 api_id = 11535358
 api_hash = "33d372962fadb01df47e6ceed4e33cd6"
-metadata_channel = -1001471208507
+metadata_channel = -1005794915198  # @VeloGramAPK
 metadata_channel_msg_id = 46
 artifacts_path = Path("artifacts")
 
@@ -117,8 +117,11 @@ async def forward_to_channel(client: "Client", msg: list["Message"]):
 async def edit_metadata_msg(
     client: "Client", msg: Union["Message", Iterable["Message"]], timestamp: int
 ):
-    message = await client.get_messages(metadata_channel, metadata_channel_msg_id)
-    json_dict = json.loads(message.text.replace("#updatetest", ""))
+    try:
+        message = await client.get_messages(metadata_channel, metadata_channel_msg_id)
+        json_dict = json.loads(message.text.replace("#updatetest", ""))
+    except Exception:
+        json_dict = {"gcm": {}, "nogcm": {}}
     version_name, version_code = get_version()
     abis = ["gcm", "nogcm"]
     if not isinstance(msg, list):
@@ -133,7 +136,10 @@ async def edit_metadata_msg(
     json_dict["version_code"] = version_code
     json_dict["timestamp"] = timestamp
     json_text = json.dumps(json_dict)
-    await message.edit(f"#updatetest{json_text}")
+    try:
+        await message.edit(f"#updatetest{json_text}")
+    except Exception:
+        await client.send_message(metadata_channel, f"#updatetest{json_text}")
 
 
 def get_client(bot_token: str):
