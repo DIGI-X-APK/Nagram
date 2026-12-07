@@ -4,9 +4,12 @@ import android.content.Context;
 import android.content.SharedPreferences;
 import android.view.View;
 
+import org.telegram.messenger.AndroidUtilities;
 import org.telegram.messenger.ApplicationLoader;
+import org.telegram.messenger.R;
 import org.telegram.messenger.UserConfig;
 import org.telegram.tgnet.TLRPC;
+import org.telegram.ui.Components.ItemOptions;
 import org.telegram.ui.Components.UItem;
 import org.telegram.ui.Components.UniversalAdapter;
 import org.telegram.ui.Components.UniversalFragment;
@@ -154,9 +157,13 @@ public class CountryAccountsActivity extends UniversalFragment {
         String moveLabel = inUsed
                 ? "Move to " + entry.countryLabel
                 : "⭐ Move to Used Accounts";
-        new android.app.AlertDialog.Builder(getParentActivity())
-                .setTitle("+" + entry.phone)
-                .setItems(new CharSequence[]{moveLabel}, (dialog, which) -> {
+        ItemOptions.makeOptions(this, view)
+                .add(R.drawable.msg_copy, "Copy number", () -> {
+                    AndroidUtilities.addToClipboard("+" + entry.phone);
+                    android.widget.Toast.makeText(ApplicationLoader.applicationContext,
+                            "Copied +" + entry.phone, android.widget.Toast.LENGTH_SHORT).show();
+                })
+                .add(R.drawable.baseline_star_24, moveLabel, () -> {
                     setUsed(entry.phone, !inUsed);
                     if (listView != null && listView.adapter != null) {
                         listView.adapter.update(true);

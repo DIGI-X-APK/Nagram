@@ -289,6 +289,14 @@ public class ApplicationLoader extends Application {
             loadAccount(a);
             ChatThemeController.getInstance(a);
         }
+        // VeloGram: a logged-out account must forget its Used/Done state, so a
+        // later re-login with the same number starts fresh instead of silently
+        // landing back in Used Accounts. Prune both phone sets to numbers that
+        // are still logged in, now and on every logout.
+        pruneVeloPhoneMemory();
+        NotificationCenter.getGlobalInstance().addObserver(
+                (id, account, args) -> pruneVeloPhoneMemory(),
+                NotificationCenter.appDidLogout);
         // init fcm
         initPushServices();
         if (BuildVars.LOGS_ENABLED) {
@@ -302,6 +310,38 @@ public class ApplicationLoader extends Application {
     public static void ensureAccountLoaded(int account) {
         if (!loadedAccounts.contains(account)) {
             loadAccount(account);
+        }
+    }
+
+    /** Drop VeloGram phone memory (Used Accounts + Profile Generator done list)
+     * for numbers that are no longer logged in. */
+    public static void pruneVeloPhoneMemory() {
+        try {
+            Set<String> live = new HashSet<>();
+            for (int a = 0; a < UserConfig.MAX_ACCOUNT_COUNT; a++) {
+                UserConfig config = UserConfig.getInstance(a);
+                if (config.isClientActivated()) {
+                    String phone = config.getClientPhone();
+                    if (phone != null && !phone.isEmpty()) {
+                        live.add(phone);
+                    }
+                }
+            }
+            SharedPreferences prefs = applicationContext
+                    .getSharedPreferences("ia_profile_setup", Context.MODE_PRIVATE);
+            SharedPreferences.Editor editor = prefs.edit();
+            boolean changed = false;
+            for (String key : new String[]{"used_phones", "done_phones"}) {
+                Set<String> kept = new HashSet<>(prefs.getStringSet(key, new HashSet<>()));
+                if (kept.retainAll(live)) {
+                    editor.putStringSet(key, kept);
+                    changed = true;
+                }
+            }
+            if (changed) {
+                editor.apply();
+            }
+        } catch (Throwable ignored) {
         }
     }
 

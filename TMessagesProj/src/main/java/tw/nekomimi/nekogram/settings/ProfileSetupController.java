@@ -193,6 +193,19 @@ public class ProfileSetupController {
         return accounts;
     }
 
+    /** Long-press remove in the Profile Generator: hide this account from the
+     * list for good (it will not be offered again). */
+    public void hideAccount(int account) {
+        String phone = UserConfig.getInstance(account).getClientPhone();
+        if (phone != null && !phone.isEmpty()) {
+            Set<String> done = donePhones();
+            done.add(phone);
+            prefs().edit().putStringSet("done_phones", done).apply();
+        }
+        selected.remove(account);
+        notifyChanged();
+    }
+
     public void toggleSelected(int account) {
         if (selected.contains(account)) {
             selected.remove(account);

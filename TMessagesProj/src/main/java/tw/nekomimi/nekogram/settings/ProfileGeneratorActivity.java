@@ -20,6 +20,7 @@ import org.telegram.messenger.ApplicationLoader;
 import org.telegram.messenger.R;
 import org.telegram.messenger.UserConfig;
 import org.telegram.ui.ActionBar.Theme;
+import org.telegram.ui.Components.ItemOptions;
 import org.telegram.ui.Components.LayoutHelper;
 import org.telegram.ui.Components.UItem;
 import org.telegram.ui.Components.UniversalAdapter;
@@ -264,7 +265,22 @@ public class ProfileGeneratorActivity extends UniversalFragment implements Profi
 
     @Override
     protected boolean onLongClick(UItem item, View view, int position, float x, float y) {
-        return false;
+        if (item.id < ID_ACCOUNT_BASE || getParentActivity() == null) {
+            return false;
+        }
+        int account = item.id - ID_ACCOUNT_BASE;
+        String phone = UserConfig.getInstance(account).getClientPhone();
+        ItemOptions.makeOptions(this, view)
+                .add(R.drawable.msg_delete, "Remove from this list", () -> {
+                    controller.hideAccount(account);
+                    Toast.makeText(ApplicationLoader.applicationContext,
+                            "Removed +" + (phone == null ? "" : phone), Toast.LENGTH_SHORT).show();
+                    if (listView != null && listView.adapter != null) {
+                        listView.adapter.update(true);
+                    }
+                })
+                .show();
+        return true;
     }
 
     private void askApiKey() {
