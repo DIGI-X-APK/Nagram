@@ -18,6 +18,7 @@ import org.telegram.messenger.UserConfig;
 import org.telegram.messenger.Utilities;
 import org.telegram.messenger.utils.PhotoUtilities;
 import org.telegram.tgnet.ConnectionsManager;
+import org.telegram.tgnet.TLObject;
 import org.telegram.tgnet.TLRPC;
 import org.telegram.tgnet.tl.TL_account;
 import org.telegram.ui.LaunchActivity;
@@ -406,7 +407,7 @@ public class VeloAiTools {
     }
 
     /** Sends a raw MTProto request and waits for the answer (agent thread only). */
-    private static SyncResult sendSync(int account, TLRPC.TLObject req, int timeoutSeconds) {
+    private static SyncResult sendSync(int account, TLObject req, int timeoutSeconds) {
         final SyncResult result = new SyncResult();
         final CountDownLatch latch = new CountDownLatch(1);
         ConnectionsManager.getInstance(account).sendRequest(req, (response, error) -> {
