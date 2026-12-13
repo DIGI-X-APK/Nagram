@@ -62,13 +62,34 @@ public class VeloAiConfig {
         prefs().edit().putString("model", model == null ? "" : model.trim()).apply();
     }
 
-    /** Floating bubble on/off. */
+    /** In-app floating bubble on/off (default ON, no permission needed). */
     public static boolean isBubbleEnabled() {
         return prefs().getBoolean("bubble_enabled", true);
     }
 
     public static void setBubbleEnabled(boolean enabled) {
         prefs().edit().putBoolean("bubble_enabled", enabled).apply();
+    }
+
+    /** Which screen edge the in-app bubble snapped to. */
+    public static boolean isBubbleOnRightEdge() {
+        return prefs().getBoolean("bubble_right_edge", true);
+    }
+
+    public static void setBubbleOnRightEdge(boolean rightEdge) {
+        prefs().edit().putBoolean("bubble_right_edge", rightEdge).apply();
+    }
+
+    /** Bubble height as a fraction (0..1) of the available frame height,
+     *  so it survives rotation and different screen sizes. */
+    public static float getBubbleYFraction() {
+        float fraction = prefs().getFloat("bubble_y_fraction", 0.55f);
+        return Math.max(0f, Math.min(1f, fraction));
+    }
+
+    public static void setBubbleYFraction(float fraction) {
+        prefs().edit().putFloat("bubble_y_fraction",
+                Math.max(0f, Math.min(1f, fraction))).apply();
     }
 
     /**
