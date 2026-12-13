@@ -66,15 +66,22 @@ public class VeloAiController {
     private volatile String status = "";
     private VeloAiAgent currentAgent;
 
-    // [VELO-AI] The chat the user was in when Velo-AI was opened (0 = none):
-    // "this chat" for the agent. Captured before the Velo-AI chat covers it.
+    // [VELO-AI] The chat the user was in when Velo-AI was opened: "this chat"
+    // for the agent. Persisted (VeloAiConfig) and only overwritten when a
+    // real chat is actually seen, so opening Velo-AI from the chat list no
+    // longer wipes the context and fails with "no chat is currently open".
     private volatile long currentChatDialogId = 0;
     private volatile String currentChatTitle = "";
     private volatile String currentChatType = "";
+    private volatile boolean currentChatIsOpen = false;
 
     // [VELO-AI] Screenshot taken when the bubble was tapped (the screen the
-    // user was looking at). take_screenshot sends it; one use only.
+    // user was looking at). take_screenshot/view_screenshot use it.
     private volatile File pendingScreenshot;
+
+    // [VELO-AI] Images tools produced for the model to look at (sticker/GIF
+    // previews, screenshots). The agent drains them after each tool round.
+    private final ArrayList<File> pendingImages = new ArrayList<>();
 
     // [VELO-AI] Compact cutoff: history entries below this index are already
     // covered by a compact summary. Compact NEVER deletes messages — it only
@@ -87,8 +94,23 @@ public class VeloAiController {
     private volatile int historyGeneration = 0;
 
     private VeloAiController() {
-        compactCutoff = VeloAiConfig.getCompactCutoff();
         loadHistory();
+        compactCutoff = VeloAiConfig.getCompactCutoff();
+        synchronized (history) {
+            // A stale cutoff past the end of the history would silently hide
+            // every message from the model; clamp it.
+            if (compactCutoff > history.size()) {
+                compactCutoff = history.size();
+            }
+        }
+        currentChatDialogId = VeloAiConfig.getLastChatId();
+        currentChatTitle = VeloAiConfig.getLastChatTitle();
+        currentChatType = VeloAiConfig.getLastChatType();
+        if (VeloAiDialog.isVeloAiDialog(currentChatDialogId)) {
+            currentChatDialogId = 0;
+            currentChatTitle = "";
+            currentChatType = "";
+        }
     }
 
     public void addListener(Listener listener) {
@@ -136,7 +158,8 @@ public class VeloAiController {
      * Remembers the chat the user is in right now (the top ChatActivity, or
      * the topmost ChatActivity on the fragment stack). Call this BEFORE
      * opening the Velo-AI chat, while the user's chat is still on screen.
-     * Never throws.
+     * When no real chat is on screen the previously remembered chat is kept
+     * (never wiped). Never throws.
      */
     public void captureCurrentChat() {
         try {
@@ -155,7 +178,8 @@ public class VeloAiController {
                     }
                 }
             }
-            if (chat != null && !VeloAiDialog.isVeloAiDialog(chat.getDialogId())) {
+            if (chat != null && !VeloAiDialog.isVeloAiDialog(chat.getDialogId())
+                    && chat.getDialogId() != 0) {
                 int account = UserConfig.selectedAccount;
                 long did = chat.getDialogId();
                 TLObject obj = MessagesController.getInstance(account).getUserOrChat(did);
@@ -175,16 +199,16 @@ public class VeloAiController {
                 currentChatDialogId = did;
                 currentChatTitle = title;
                 currentChatType = type;
+                currentChatIsOpen = true;
+                VeloAiConfig.setLastChat(did, title, type, account);
             } else {
-                currentChatDialogId = 0;
-                currentChatTitle = "";
-                currentChatType = "";
+                // Not in a real chat right now (chat list, settings, ...):
+                // keep the last remembered chat as the context.
+                currentChatIsOpen = false;
             }
         } catch (Throwable e) {
             FileLog.e(e);
-            currentChatDialogId = 0;
-            currentChatTitle = "";
-            currentChatType = "";
+            currentChatIsOpen = false;
         }
     }
 
@@ -200,12 +224,19 @@ public class VeloAiController {
         return currentChatType;
     }
 
-    /** One-line context for the model, or null when no chat is open. */
+    public boolean isCurrentChatOpen() {
+        return currentChatIsOpen;
+    }
+
+    /** One-line context for the model, or null when no chat is known. */
     public String getCurrentChatNote() {
         if (currentChatDialogId == 0) {
             return null;
         }
-        return "The user is currently in the chat \"" + currentChatTitle + "\" ("
+        String where = currentChatIsOpen
+                ? "The user is currently in the chat"
+                : "The last chat the user was in is";
+        return where + " \"" + currentChatTitle + "\" ("
                 + currentChatType + ", id " + currentChatDialogId + "). When the user "
                 + "says \"this chat\", \"here\" or \"in this chat\", they mean this chat. "
                 + "Tools with no chat argument act on this chat.";
@@ -216,7 +247,7 @@ public class VeloAiController {
     }
 
     // ------------------------------------------------------------------
-    // Screenshot (captured when the bubble is tapped)
+    // Screenshot + tool preview images
     // ------------------------------------------------------------------
 
     public void setPendingScreenshot(File file) {
@@ -228,6 +259,29 @@ public class VeloAiController {
         File file = pendingScreenshot;
         pendingScreenshot = null;
         return file;
+    }
+
+    public File peekPendingScreenshot() {
+        return pendingScreenshot;
+    }
+
+    /** Queues an image for the model to look at after the current tool round. */
+    public void queuePendingImage(File file) {
+        if (file == null) {
+            return;
+        }
+        synchronized (pendingImages) {
+            pendingImages.add(file);
+        }
+    }
+
+    /** Returns and clears queued preview images. */
+    public List<File> drainPendingImages() {
+        synchronized (pendingImages) {
+            ArrayList<File> drained = new ArrayList<>(pendingImages);
+            pendingImages.clear();
+            return drained;
+        }
     }
 
     /**
@@ -264,8 +318,20 @@ public class VeloAiController {
         }
     }
 
+    // ------------------------------------------------------------------
+    // Sending / compact / clear
+    // ------------------------------------------------------------------
+
     /** Sends a user message to the agent. Returns an error, or null if started. */
-    public synchronized String sendUserMessage(String text) {
+    public String sendUserMessage(String text) {
+        return sendUserMessage(text, null);
+    }
+
+    /**
+     * Sends a user message (with optional vision images) to the agent.
+     * Returns an error, or null if started.
+     */
+    public synchronized String sendUserMessage(String text, List<File> imageFiles) {
         if (text == null || text.trim().isEmpty()) {
             return "Message is empty";
         }
@@ -291,25 +357,31 @@ public class VeloAiController {
         final int account = UserConfig.selectedAccount;
         final VeloAiAgent agent = new VeloAiAgent(account);
         currentAgent = agent;
+        final List<File> images = imageFiles == null ? null : new ArrayList<>(imageFiles);
         new Thread(() -> {
-            String reply = agent.runTurn(snapshot, userText, toolName -> {
-                status = "using " + toolName + "...";
-                AndroidUtilities.runOnUIThread(this::notifyChanged);
-            });
-            synchronized (history) {
-                history.add(new Msg("assistant", reply, System.currentTimeMillis()));
-            }
-            saveHistory();
-            // [VELO-AI] Mirror the reply into the real Telegram chat (local-only dialog).
             try {
-                VeloAiDialog.appendLocalMessage(account, reply, false);
+                String reply = agent.runTurn(snapshot, userText, images, toolName -> {
+                    status = "using " + toolName + "...";
+                    AndroidUtilities.runOnUIThread(this::notifyChanged);
+                });
+                synchronized (history) {
+                    history.add(new Msg("assistant", reply, System.currentTimeMillis()));
+                }
+                saveHistory();
+                // [VELO-AI] Mirror the reply into the real Telegram chat (local-only dialog).
+                try {
+                    VeloAiDialog.appendLocalMessage(account, reply, false);
+                } catch (Throwable e) {
+                    FileLog.e(e);
+                }
             } catch (Throwable e) {
                 FileLog.e(e);
+            } finally {
+                working = false;
+                currentAgent = null;
+                status = "";
+                AndroidUtilities.runOnUIThread(this::notifyChanged);
             }
-            working = false;
-            currentAgent = null;
-            status = "";
-            AndroidUtilities.runOnUIThread(this::notifyChanged);
         }).start();
         return null;
     }
@@ -330,26 +402,48 @@ public class VeloAiController {
             historyGeneration++;
             compactCutoff = 0;
         }
-        VeloAiConfig.setCompactCutoff(0);
         saveHistory();
+        VeloAiConfig.setCompactCutoff(0);
         notifyChanged();
     }
 
     /**
-     * Compacts the conversation: the model summarises everything so far and
-     * the summary is stored as one memory note. NOTHING is deleted: every
-     * message stays in the history and in the visible chat. Only the compact
-     * cutoff moves forward, so the model stops re-reading the summarised
-     * messages. Returns an error, or null if started.
+     * Compacts the conversation: the model summarises everything not yet
+     * summarised and the summary is stored as one memory note. NOTHING is
+     * deleted: every message stays in the history and in the visible chat.
+     * Only the compact cutoff moves forward, so the model stops re-reading
+     * the summarised messages. The result (success or failure) is posted
+     * into the Velo-AI chat so it is never silent. Returns an error, or
+     * null if started.
      */
     public synchronized String compactHistory() {
         if (working) {
             return "Velo-AI is already working";
         }
+        final ArrayList<Msg> toSummarise = new ArrayList<>();
+        final int generation;
+        final int snapshotSize;
         synchronized (history) {
-            if (history.size() < 6) {
-                return "Nothing to compact yet";
+            for (int i = 0; i < history.size(); i++) {
+                Msg m = history.get(i);
+                if ("memory".equals(m.role)) {
+                    // Previous summary goes in as context, clearly marked.
+                    toSummarise.add(new Msg("memory", m.text, m.time));
+                } else if (i >= compactCutoff) {
+                    toSummarise.add(m);
+                }
             }
+            generation = historyGeneration;
+            snapshotSize = history.size();
+        }
+        int realMessages = 0;
+        for (Msg m : toSummarise) {
+            if (!"memory".equals(m.role)) {
+                realMessages++;
+            }
+        }
+        if (realMessages < 2) {
+            return "Nothing to compact yet";
         }
         if (!VeloAiConfig.hasKey()) {
             return "Set the AI API key first (Velo-Ai settings)";
@@ -358,28 +452,55 @@ public class VeloAiController {
         compacting = true;
         status = "compacting memory...";
         notifyChanged();
-        final ArrayList<Msg> snapshot;
-        final int generation;
-        synchronized (history) {
-            snapshot = new ArrayList<>(history);
-            generation = historyGeneration;
-        }
+        final int account = UserConfig.selectedAccount;
+        final VeloAiAgent agent = new VeloAiAgent(account);
+        currentAgent = agent;
         new Thread(() -> {
-            String summary = new VeloAiAgent(UserConfig.selectedAccount).summarise(snapshot);
+          try {
+            String summary = agent.summarise(toSummarise);
+            boolean applied = false;
             synchronized (history) {
                 // Apply only if the user did not Clear while we summarised.
                 if (generation == historyGeneration && summary != null && !summary.isEmpty()) {
                     // The summary covers everything up to now; the messages
                     // stay exactly where they are.
                     history.add(new Msg("memory", summary, System.currentTimeMillis()));
-                    compactCutoff = snapshot.size();
-                    VeloAiConfig.setCompactCutoff(compactCutoff);
+                    compactCutoff = snapshotSize;
+                    applied = true;
                 }
             }
+            // Save the history (with the summary) BEFORE persisting the
+            // cutoff, so a process death in between cannot leave a cutoff
+            // pointing past messages that have no summary.
             saveHistory();
+            if (applied) {
+                VeloAiConfig.setCompactCutoff(compactCutoff);
+            }
             working = false;
             compacting = false;
-            status = summary == null ? "compact failed" : "memory compacted";
+            currentAgent = null;
+            status = applied ? "memory compacted" : "compact failed";
+            // Visible feedback in the chat itself: compact must never look
+            // like it did nothing.
+            try {
+                if (applied) {
+                    VeloAiDialog.appendLocalMessage(account,
+                            "✅ حافظه فشرده شد (Compact). هیچ پیامی حذف نشده؛ فقط خلاصه‌اش ذخیره شد:\n\n"
+                                    + summary, false);
+                } else if (generation == historyGeneration) {
+                    VeloAiDialog.appendLocalMessage(account,
+                            "❌ Compact نشد. مدل جواب نداد یا شبکه قطع بود؛ دوباره امتحان کن. "
+                                    + "هیچ پیامی حذف نشده.", false);
+                }
+            } catch (Throwable e) {
+                FileLog.e(e);
+            }
+          } catch (Throwable e) {
+            FileLog.e(e);
+            working = false;
+            compacting = false;
+            currentAgent = null;
+          }
             AndroidUtilities.runOnUIThread(this::notifyChanged);
         }).start();
         return null;
@@ -389,7 +510,10 @@ public class VeloAiController {
         return new File(ApplicationLoader.applicationContext.getFilesDir(), HISTORY_FILE);
     }
 
+    private final Object saveLock = new Object();
+
     private void saveHistory() {
+        synchronized (saveLock) {
         try {
             JSONArray array = new JSONArray();
             synchronized (history) {
@@ -406,6 +530,7 @@ public class VeloAiController {
             }
         } catch (Exception e) {
             FileLog.e(e);
+        }
         }
     }
 

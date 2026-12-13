@@ -30,7 +30,7 @@ public class VeloAiConfig {
         while (url.endsWith("/")) {
             url = url.substring(0, url.length() - 1);
         }
-        return url;
+        return url.isEmpty() ? DEFAULT_BASE_URL : url;
     }
 
     public static void setBaseUrl(String url) {
@@ -104,5 +104,38 @@ public class VeloAiConfig {
 
     public static void setCompactCutoff(int cutoff) {
         prefs().edit().putInt("compact_cutoff", Math.max(0, cutoff)).apply();
+    }
+
+    /**
+     * Last real chat the user was in (dialog id + title + type + account).
+     * Persisted so "this chat" still resolves when Velo-AI is opened from
+     * the chat list or after a restart, instead of failing with
+     * "no chat is currently open".
+     */
+    public static void setLastChat(long dialogId, String title, String type, int account) {
+        prefs().edit()
+                .putLong("last_chat_id", dialogId)
+                .putString("last_chat_title", title == null ? "" : title)
+                .putString("last_chat_type", type == null ? "" : type)
+                .putInt("last_chat_account", account)
+                .apply();
+    }
+
+    public static long getLastChatId() {
+        return prefs().getLong("last_chat_id", 0);
+    }
+
+    public static String getLastChatTitle() {
+        String title = prefs().getString("last_chat_title", "");
+        return title == null ? "" : title;
+    }
+
+    public static String getLastChatType() {
+        String type = prefs().getString("last_chat_type", "");
+        return type == null ? "" : type;
+    }
+
+    public static int getLastChatAccount() {
+        return prefs().getInt("last_chat_account", -1);
     }
 }

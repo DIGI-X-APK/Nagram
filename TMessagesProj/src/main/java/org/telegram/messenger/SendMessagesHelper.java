@@ -131,6 +131,7 @@ import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 
 import top.qwq2333.nullgram.utils.StringUtils;
+import tw.nekomimi.nekogram.settings.VeloAiDialog;
 import xyz.nextalone.nagram.NaConfig;
 
 public class SendMessagesHelper extends BaseController implements NotificationCenter.NotificationCenterDelegate {
@@ -2251,6 +2252,11 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
         if (messages == null || messages.isEmpty()) {
             return 0;
         }
+        // [VELO-AI] Forwarding INTO the local-only Velo-AI chat: copy the
+        // content locally instead of a server forward to a fake peer.
+        if (peer == VeloAiDialog.VELO_AI_USER_ID) {
+            return VeloAiDialog.handleForwardInto(currentAccount, messages);
+        }
         int sendResult = 0;
         long myId = getUserConfig().getClientUserId();
         boolean isChannel = false;
@@ -3081,6 +3087,10 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
         if (messageObject == null) {
             return;
         }
+        // [VELO-AI] Local-only dialog: never send edits to the server.
+        if (messageObject.getDialogId() == VeloAiDialog.VELO_AI_USER_ID) {
+            return;
+        }
         if (params == null) {
             params = new HashMap<>();
         }
@@ -3614,6 +3624,11 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
         if (fragment == null || fragment.getParentActivity() == null) {
             return 0;
         }
+        // [VELO-AI] Local-only dialog: never send edits to the server.
+        if (messageObject != null
+                && messageObject.getDialogId() == VeloAiDialog.VELO_AI_USER_ID) {
+            return 0;
+        }
 
         final TLRPC.TL_messages_editMessage req;
         if (messageObject.isEphemeral()) {
@@ -3934,6 +3949,13 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
         if (messageObject == null) {
             return 0;
         }
+        // [VELO-AI] Local-only dialog: never send votes to the server.
+        if (messageObject.getDialogId() == VeloAiDialog.VELO_AI_USER_ID) {
+            if (finishRunnable != null) {
+                finishRunnable.run();
+            }
+            return 0;
+        }
         final String key = "poll_" + messageObject.getPollId();
         if (waitingForCallback.containsKey(key)) {
             return 0;
@@ -4024,6 +4046,13 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
         if (messageObject == null || parentFragment == null) {
             return;
         }
+        // [VELO-AI] Local-only dialog: never send reactions to the server.
+        if (messageObject.getDialogId() == VeloAiDialog.VELO_AI_USER_ID) {
+            if (callback != null) {
+                callback.run();
+            }
+            return;
+        }
         TLRPC.TL_messages_sendReaction req = new TLRPC.TL_messages_sendReaction();
         if (messageObject.messageOwner.isThreadMessage && messageObject.messageOwner.fwd_from != null) {
             req.peer = getMessagesController().getInputPeer(messageObject.getFromChatId());
@@ -4091,6 +4120,10 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
 
     public void sendCallback(final boolean cache, final MessageObject messageObject, final TL_keyboard.KeyboardButtonProto button, TLRPC.InputCheckPasswordSRP srp, TwoStepVerificationActivity passwordFragment, final ChatActivity parentFragment) {
         if (messageObject == null || button == null || parentFragment == null) {
+            return;
+        }
+        // [VELO-AI] Local-only dialog: never send bot callbacks to the server.
+        if (messageObject.getDialogId() == VeloAiDialog.VELO_AI_USER_ID) {
             return;
         }
         final boolean cacheFinal;
@@ -4465,6 +4498,15 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
     }
 
     public void sendMessage(SendMessageParams sendMessageParams) {
+        // [VELO-AI] The Velo-AI dialog is local-only: every media send
+        // (photo/video/GIF/sticker/file/voice/location/contact/poll/inline
+        // result) funnels through here, so divert it to the local chat +
+        // agent instead of the server (which rejected the fake peer).
+        if (sendMessageParams != null
+                && sendMessageParams.peer == VeloAiDialog.VELO_AI_USER_ID) {
+            VeloAiDialog.handleOutgoingParams(currentAccount, sendMessageParams);
+            return;
+        }
         final SendMessageChatArguments sendMessageChatArguments = sendMessageParams.sendMessageChatArguments != null ?
                 sendMessageParams.sendMessageChatArguments : SendMessageChatArguments.EMPTY;
         String message = sendMessageParams.message;
