@@ -198,8 +198,16 @@ public class VeloAiFloatingService extends Service implements VeloAiController.L
 
     private void openPopup() {
         // [VELO-AI] No custom popup anymore: open the real Telegram chat.
+        // Before the Velo-AI chat covers the screen, remember which chat the
+        // user was in ("this chat" for the agent) and capture the screen, so
+        // take_screenshot can send what the user was looking at.
         // LaunchActivity handles the "velo_ai_open" extra (onCreate + onNewIntent).
         try {
+            VeloAiController.getInstance().captureCurrentChat();
+            java.io.File shot = VeloAiController.captureCurrentScreen();
+            if (shot != null) {
+                VeloAiController.getInstance().setPendingScreenshot(shot);
+            }
             Intent intent = new Intent(this, org.telegram.ui.LaunchActivity.class);
             intent.putExtra("velo_ai_open", true);
             intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);

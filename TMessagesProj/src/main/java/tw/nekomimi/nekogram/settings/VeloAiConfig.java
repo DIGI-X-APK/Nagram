@@ -70,4 +70,18 @@ public class VeloAiConfig {
     public static void setBubbleEnabled(boolean enabled) {
         prefs().edit().putBoolean("bubble_enabled", enabled).apply();
     }
+
+    /**
+     * Compact cutoff: how many of the oldest history entries are already
+     * covered by a compact summary. Compact never deletes messages — it only
+     * moves this cutoff forward, so the model stops re-reading old messages
+     * while the full history stays stored.
+     */
+    public static int getCompactCutoff() {
+        return Math.max(0, prefs().getInt("compact_cutoff", 0));
+    }
+
+    public static void setCompactCutoff(int cutoff) {
+        prefs().edit().putInt("compact_cutoff", Math.max(0, cutoff)).apply();
+    }
 }

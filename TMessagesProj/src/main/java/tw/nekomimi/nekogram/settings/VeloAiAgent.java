@@ -11,6 +11,7 @@ import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.List;
 
 /**
@@ -53,18 +54,33 @@ public class VeloAiAgent {
             messages.put(new JSONObject()
                     .put("role", "system")
                     .put("content", VeloAiSystemPrompt.SYSTEM_PROMPT));
+            String currentChatNote = VeloAiController.getInstance().getCurrentChatNote();
+            if (currentChatNote != null) {
+                messages.put(new JSONObject()
+                        .put("role", "system")
+                        .put("content", "Current chat:\n" + currentChatNote));
+            }
             String memory = memoryNote(history);
             if (memory != null) {
                 messages.put(new JSONObject()
                         .put("role", "system")
                         .put("content", "Conversation memory (older chat, already summarised):\n" + memory));
             }
-            int start = Math.max(0, history.size() - 20);
-            for (int i = start; i < history.size(); i++) {
+            // Only messages after the compact cutoff are sent raw: older ones
+            // are covered by the memory note above, but they are NOT deleted
+            // from the stored history.
+            int cutoff = VeloAiController.getInstance().getCompactCutoff();
+            ArrayList<VeloAiController.Msg> recent = new ArrayList<>();
+            for (int i = 0; i < history.size(); i++) {
                 VeloAiController.Msg m = history.get(i);
-                if ("memory".equals(m.role)) {
-                    continue; // already included above as one note
+                if ("memory".equals(m.role) || i < cutoff) {
+                    continue;
                 }
+                recent.add(m);
+            }
+            int start = Math.max(0, recent.size() - 20);
+            for (int i = start; i < recent.size(); i++) {
+                VeloAiController.Msg m = recent.get(i);
                 messages.put(new JSONObject()
                         .put("role", m.role)
                         .put("content", m.text));

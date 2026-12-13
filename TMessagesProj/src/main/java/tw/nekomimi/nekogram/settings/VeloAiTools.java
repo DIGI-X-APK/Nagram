@@ -3,14 +3,17 @@ package tw.nekomimi.nekogram.settings;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.os.Looper;
+import android.webkit.MimeTypeMap;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
+import org.telegram.messenger.AccountInstance;
 import org.telegram.messenger.AndroidUtilities;
 import org.telegram.messenger.ApplicationLoader;
 import org.telegram.messenger.ChatObject;
 import org.telegram.messenger.DialogObject;
 import org.telegram.messenger.FileLoader;
+import org.telegram.messenger.MediaDataController;
 import org.telegram.messenger.MessagesController;
 import org.telegram.messenger.MessagesStorage;
 import org.telegram.messenger.SendMessagesHelper;
@@ -21,6 +24,7 @@ import org.telegram.tgnet.ConnectionsManager;
 import org.telegram.tgnet.TLObject;
 import org.telegram.tgnet.TLRPC;
 import org.telegram.tgnet.tl.TL_account;
+import org.telegram.ui.ChatActivity;
 import org.telegram.ui.LaunchActivity;
 
 import java.io.File;
@@ -39,8 +43,11 @@ import java.util.concurrent.atomic.AtomicReference;
  * ConnectionsManager) and returns a short JSON string. A tool never throws:
  * any failure becomes {"ok":false,"error":"..."}.
  *
- * Deliberately NOT offered: delete, logout, leave group/channel, or anything
- * destructive. The agent simply does not have those tools.
+ * Destructive tools (delete_messages, delete_chat_history, leave_chat) exist
+ * because the user explicitly ordered them. The system prompt is what keeps
+ * them safe: they may only run on the user's explicit order in that same
+ * message, never on the agent's own initiative. The agent still has no
+ * logout tool and never touches the Velo-AI chat itself.
  */
 public class VeloAiTools {
 
@@ -63,29 +70,31 @@ public class VeloAiTools {
                     obj(prop("limit", "integer", "how many chats, default 30, max 100")),
                     arr()));
             tools.put(function("read_messages", "Read the last messages of a chat.",
-                    obj(prop("chat", "string", "username without @, or numeric chat id (required)"),
+                    obj(prop("chat", "string", "username without @, or numeric chat id. Omit (or use \"this chat\") to read the chat the user is currently in"),
                         prop("limit", "integer", "how many messages, default 20, max 50")),
-                    arr("chat")));
+                    arr()));
             tools.put(function("send_message", "Send a text message to a chat, user or bot.",
-                    obj(prop("chat", "string", "username without @, or numeric chat id (required)"),
+                    obj(prop("chat", "string", "username without @, or numeric chat id. Omit (or use \"this chat\") to send to the chat the user is currently in"),
                         prop("text", "string", "the exact message text (required)")),
-                    arr("chat", "text")));
+                    arr("text")));
             tools.put(function("start_bot", "Start (activate) a bot.",
                     obj(prop("username", "string", "bot username without @ (required)"),
                         prop("start_param", "string", "optional deep-link parameter")),
                     arr("username")));
             tools.put(function("search_messages", "Search messages by text, in all chats or in one chat.",
                     obj(prop("query", "string", "text to find (required)"),
-                        prop("chat", "string", "optional username or numeric chat id; omit for global search")),
+                        prop("chat", "string", "optional username or numeric chat id; omit for global search, or use \"this chat\" for the chat the user is currently in")),
                     arr("query")));
             tools.put(function("search_chats", "Find chats by name or username.",
                     obj(prop("query", "string", "name or username to find (required)")),
                     arr("query")));
             tools.put(function("get_me", "The current account's own profile: name, username, phone, id.",
                     obj(), arr()));
+            tools.put(function("get_current_chat", "The chat the user is currently in (the one they were looking at when they opened Velo-AI). Use it to resolve \"this chat\" / \"here\".",
+                    obj(), arr()));
             tools.put(function("get_chat_info", "Details of a chat, user, group or channel.",
-                    obj(prop("chat", "string", "username without @, or numeric chat id (required)")),
-                    arr("chat")));
+                    obj(prop("chat", "string", "username without @, or numeric chat id. Omit (or use \"this chat\") for the chat the user is currently in")),
+                    arr()));
             tools.put(function("set_profile_name", "Change the current account's first and last name.",
                     obj(prop("first_name", "string", "new first name (required)"),
                         prop("last_name", "string", "new last name"),
@@ -110,8 +119,44 @@ public class VeloAiTools {
                         prop("chat", "string", "username or numeric chat id, needed for add/remove")),
                     arr("action")));
             tools.put(function("mark_read", "Mark a chat as read.",
-                    obj(prop("chat", "string", "username without @, or numeric chat id (required)")),
-                    arr("chat")));
+                    obj(prop("chat", "string", "username without @, or numeric chat id. Omit (or use \"this chat\") for the chat the user is currently in")),
+                    arr()));
+            tools.put(function("forward_messages", "Forward messages from one chat to another (or inside the same chat). Works from channels and groups too.",
+                    obj(prop("from_chat", "string", "source chat: username without @, or numeric chat id. Omit (or use \"this chat\") for the chat the user is currently in"),
+                        prop("to_chat", "string", "destination chat: username without @, or numeric chat id. Omit (or use \"this chat\") to forward inside the current chat"),
+                        propArray("message_ids", "message ids to forward in the source chat (required)"),
+                        prop("drop_author", "boolean", "true to hide the original sender, false to keep it (default false)")),
+                    arr("message_ids")));
+            tools.put(function("send_photo", "Send a photo from a local file path.",
+                    obj(prop("chat", "string", "username without @, or numeric chat id. Omit (or use \"this chat\") to send to the chat the user is currently in"),
+                        prop("path", "string", "local file path of the image (required)"),
+                        prop("caption", "string", "optional caption text")),
+                    arr("path")));
+            tools.put(function("send_file", "Send a file from a local file path (sent as a document).",
+                    obj(prop("chat", "string", "username without @, or numeric chat id. Omit (or use \"this chat\") to send to the chat the user is currently in"),
+                        prop("path", "string", "local file path (required)"),
+                        prop("caption", "string", "optional caption text")),
+                    arr("path")));
+            tools.put(function("delete_messages", "Delete messages in a chat. Only on the user's explicit order.",
+                    obj(prop("chat", "string", "username without @, or numeric chat id. Omit (or use \"this chat\") for the chat the user is currently in"),
+                        propArray("message_ids", "message ids to delete (required)"),
+                        prop("revoke", "boolean", "true to delete for everyone where allowed (default true)")),
+                    arr("message_ids")));
+            tools.put(function("delete_chat_history", "Delete all history of a chat (the chat itself stays). Only on the user's explicit order.",
+                    obj(prop("chat", "string", "username without @, or numeric chat id. Omit (or use \"this chat\") for the chat the user is currently in"),
+                        prop("revoke", "boolean", "true to delete for everyone where allowed (default false)")),
+                    arr()));
+            tools.put(function("leave_chat", "Leave a group, supergroup or channel. Only on the user's explicit order.",
+                    obj(prop("chat", "string", "username without @, or numeric chat id. Omit (or use \"this chat\") to leave the chat the user is currently in")),
+                    arr()));
+            tools.put(function("take_screenshot", "Take a screenshot of the screen the user was looking at (captured when they tapped the bubble) and send it as a photo.",
+                    obj(prop("chat", "string", "username without @, or numeric chat id. Omit (or use \"this chat\") to send to the chat the user is currently in")),
+                    arr()));
+            tools.put(function("edit_message", "Edit the text of a message the user sent (or a message they can edit).",
+                    obj(prop("chat", "string", "username without @, or numeric chat id. Omit (or use \"this chat\") for the chat the user is currently in"),
+                        prop("message_id", "integer", "id of the message to edit (required)"),
+                        prop("text", "string", "the new message text (required)")),
+                    arr("message_id", "text")));
             return tools;
         } catch (Exception e) {
             return new JSONArray();
@@ -145,6 +190,17 @@ public class VeloAiTools {
         JSONObject p = new JSONObject();
         p.put("name", name);
         p.put("type", type);
+        p.put("description", description);
+        return p;
+    }
+
+    private static JSONObject propArray(String name, String description) throws Exception {
+        JSONObject p = new JSONObject();
+        p.put("name", name);
+        p.put("type", "array");
+        JSONObject items = new JSONObject();
+        items.put("type", "integer");
+        p.put("items", items);
         p.put("description", description);
         return p;
     }
@@ -188,6 +244,8 @@ public class VeloAiTools {
                     return searchChats(args, currentAccount);
                 case "get_me":
                     return getMe(accountFromArgs(args, currentAccount));
+                case "get_current_chat":
+                    return getCurrentChat(currentAccount);
                 case "get_chat_info":
                     return getChatInfo(args, currentAccount);
                 case "set_profile_name":
@@ -202,6 +260,22 @@ public class VeloAiTools {
                     return manageFolders(args, currentAccount);
                 case "mark_read":
                     return markRead(args, currentAccount);
+                case "forward_messages":
+                    return forwardMessages(args, currentAccount);
+                case "send_photo":
+                    return sendPhoto(args, currentAccount);
+                case "send_file":
+                    return sendFile(args, currentAccount);
+                case "delete_messages":
+                    return deleteMessages(args, currentAccount);
+                case "delete_chat_history":
+                    return deleteChatHistory(args, currentAccount);
+                case "leave_chat":
+                    return leaveChat(args, currentAccount);
+                case "take_screenshot":
+                    return takeScreenshot(args, currentAccount);
+                case "edit_message":
+                    return editMessage(args, currentAccount);
                 default:
                     return error("unknown tool: " + name);
             }
@@ -352,7 +426,7 @@ public class VeloAiTools {
         TLRPC.TL_contacts_resolvedPeer resolved = (TLRPC.TL_contacts_resolvedPeer) result.response;
         controller.putUsers(resolved.users, false);
         controller.putChats(resolved.chats, false);
-        r.dialogId = DialogObject.getDialogId(resolved.peer);
+        r.dialogId = DialogObject.getPeerDialogId(resolved.peer);
         if (resolved.peer instanceof TLRPC.TL_peerUser) {
             TLRPC.TL_inputPeerUser peer = new TLRPC.TL_inputPeerUser();
             peer.user_id = ((TLRPC.TL_peerUser) resolved.peer).user_id;
@@ -399,6 +473,74 @@ public class VeloAiTools {
             r.type = ChatObject.isChannel(r.chat) ? (r.chat.megagroup ? "supergroup" : "channel") : "group";
             r.title = r.chat.title;
         }
+    }
+
+    /**
+     * Resolves a chat argument, defaulting to the chat the user was in when
+     * they opened Velo-AI. "this chat" / "here" / "current" / empty all mean
+     * the current chat. Throws when no chat is open and none was named.
+     */
+    private static Resolved resolveChatOrCurrent(int account, String chat) throws Exception {
+        String c = chat == null ? "" : chat.trim();
+        if (c.isEmpty() || c.equalsIgnoreCase("this chat") || c.equalsIgnoreCase("here")
+                || c.equalsIgnoreCase("current") || c.equalsIgnoreCase("current chat")
+                || c.equalsIgnoreCase("this") || c.equalsIgnoreCase("same chat")) {
+            long did = VeloAiController.getInstance().getCurrentChatDialogId();
+            if (did == 0) {
+                throw new Exception("no chat is currently open; ask the user which chat");
+            }
+            Resolved r = new Resolved();
+            r.dialogId = did;
+            r.inputPeer = MessagesController.getInstance(account).getInputPeer(did);
+            if (r.inputPeer == null) {
+                throw new Exception("the current chat is not available in this account");
+            }
+            fillResolvedTitle(account, r);
+            return r;
+        }
+        return resolveChat(account, c);
+    }
+
+    /** Result of parsing markdown text with the app's own entity parser. */
+    private static class ParsedText {
+        String text;
+        ArrayList<TLRPC.MessageEntity> entities;
+    }
+
+    /**
+     * Parses markdown with the same helper the app uses for sending
+     * (MediaDataController.getEntities): the ** / * / ` markers are stripped
+     * from the text and the entity list is returned, so the text renders
+     * bold/italic/code/links instead of showing raw markdown.
+     */
+    private static ParsedText parseEntities(int account, String text) {
+        ParsedText parsed = new ParsedText();
+        parsed.text = text == null ? "" : text;
+        try {
+            CharSequence[] holder = new CharSequence[]{parsed.text};
+            parsed.entities = MediaDataController.getInstance(account).getEntities(holder, true);
+            if (holder[0] != null) {
+                parsed.text = holder[0].toString();
+            }
+        } catch (Throwable ignored) {
+        }
+        return parsed;
+    }
+
+    private static String mimeForFile(File file) {
+        try {
+            String name = file.getName();
+            int dot = name.lastIndexOf('.');
+            if (dot >= 0) {
+                String mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(
+                        name.substring(dot + 1).toLowerCase(Locale.US));
+                if (mime != null) {
+                    return mime;
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return "application/octet-stream";
     }
 
     private static class SyncResult {
@@ -560,7 +702,7 @@ public class VeloAiTools {
     }
 
     private static String readMessages(JSONObject args, int account) throws Exception {
-        Resolved r = resolveChat(account, args.getString("chat"));
+        Resolved r = resolveChatOrCurrent(account, args.optString("chat", ""));
         int limit = Math.max(1, Math.min(50, args.optInt("limit", 20)));
         TLRPC.TL_messages_getHistory req = new TLRPC.TL_messages_getHistory();
         req.peer = r.inputPeer;
@@ -591,7 +733,7 @@ public class VeloAiTools {
     }
 
     private static String sendMessage(JSONObject args, int account) throws Exception {
-        Resolved r = resolveChat(account, args.getString("chat"));
+        Resolved r = resolveChatOrCurrent(account, args.optString("chat", ""));
         String text = args.getString("text");
         if (text == null || text.trim().isEmpty()) {
             return error("text is empty");
@@ -650,7 +792,7 @@ public class VeloAiTools {
         req.filter = new TLRPC.TL_inputMessagesFilterEmpty();
         req.limit = 20;
         if (args.has("chat") && !args.optString("chat", "").isEmpty()) {
-            Resolved r = resolveChat(account, args.optString("chat"));
+            Resolved r = resolveChatOrCurrent(account, args.optString("chat", ""));
             req.peer = r.inputPeer;
         } else {
             req.peer = new TLRPC.TL_inputPeerEmpty();
@@ -672,7 +814,7 @@ public class VeloAiTools {
         JSONArray list = new JSONArray();
         for (TLRPC.Message m : messages.messages) {
             JSONObject o = messageJson(m, users, chats);
-            long did = DialogObject.getDialogId(m.peer_id);
+            long did = DialogObject.getPeerDialogId(m.peer_id);
             o.put("chat", chatTitle(account, did));
             o.put("chat_id", did);
             list.put(o);
@@ -728,7 +870,7 @@ public class VeloAiTools {
     }
 
     private static String getChatInfo(JSONObject args, int account) throws Exception {
-        Resolved r = resolveChat(account, args.getString("chat"));
+        Resolved r = resolveChatOrCurrent(account, args.optString("chat", ""));
         JSONObject data = new JSONObject();
         data.put("id", r.dialogId);
         data.put("title", r.title);
@@ -934,7 +1076,7 @@ public class VeloAiTools {
             if (filter == null) {
                 return error("folder " + folderId + " not found");
             }
-            Resolved r = resolveChat(account, args.getString("chat"));
+            Resolved r = resolveChatOrCurrent(account, args.optString("chat", ""));
             final MessagesController.DialogFilter target = filter;
             final long did = r.dialogId;
             final boolean add = "add".equals(action);
@@ -1054,7 +1196,7 @@ public class VeloAiTools {
     }
 
     private static String markRead(JSONObject args, int account) throws Exception {
-        Resolved r = resolveChat(account, args.getString("chat"));
+        Resolved r = resolveChatOrCurrent(account, args.optString("chat", ""));
         TLRPC.Dialog dialog = MessagesController.getInstance(account).getDialog(r.dialogId);
         final long did = r.dialogId;
         final int top = dialog == null ? 0 : dialog.top_message;
@@ -1063,6 +1205,309 @@ public class VeloAiTools {
         JSONObject data = new JSONObject();
         data.put("read", true);
         data.put("chat", r.title);
+        return ok(data);
+    }
+
+    private static String getCurrentChat(int account) throws Exception {
+        long did = VeloAiController.getInstance().getCurrentChatDialogId();
+        if (did == 0) {
+            return error("no chat is currently open");
+        }
+        JSONObject data = new JSONObject();
+        data.put("id", did);
+        data.put("title", VeloAiController.getInstance().getCurrentChatTitle());
+        data.put("type", VeloAiController.getInstance().getCurrentChatType());
+        return ok(data);
+    }
+
+    private static String forwardMessages(JSONObject args, int account) throws Exception {
+        Resolved from = resolveChatOrCurrent(account, args.optString("from_chat", ""));
+        Resolved to = resolveChatOrCurrent(account, args.optString("to_chat", ""));
+        if (from.dialogId == VeloAiDialog.VELO_AI_USER_ID) {
+            return error("cannot forward from the Velo-AI chat itself (its messages only exist on this phone)");
+        }
+        JSONArray ids = args.optJSONArray("message_ids");
+        if (ids == null || ids.length() == 0) {
+            return error("message_ids is empty");
+        }
+        TLRPC.TL_messages_forwardMessages req = new TLRPC.TL_messages_forwardMessages();
+        req.from_peer = from.inputPeer;
+        req.to_peer = to.inputPeer;
+        for (int i = 0; i < ids.length(); i++) {
+            int id = ids.optInt(i, 0);
+            if (id == 0) {
+                continue;
+            }
+            req.id.add(id);
+            req.random_id.add(Utilities.random.nextLong());
+        }
+        if (req.id.isEmpty()) {
+            return error("message_ids is empty");
+        }
+        req.drop_author = args.optBoolean("drop_author", false);
+        SyncResult result = sendSync(account, req, 30);
+        if (result.error != null) {
+            return error("could not forward: " + result.error.text);
+        }
+        JSONObject data = new JSONObject();
+        data.put("forwarded", req.id.size());
+        data.put("from", from.title);
+        data.put("to", to.title);
+        return ok(data);
+    }
+
+    private static String sendPhoto(JSONObject args, int account) throws Exception {
+        Resolved r = resolveChatOrCurrent(account, args.optString("chat", ""));
+        File file = new File(args.getString("path"));
+        if (!file.isFile()) {
+            return error("photo file not found: " + args.optString("path"));
+        }
+        BitmapFactory.Options bounds = new BitmapFactory.Options();
+        bounds.inJustDecodeBounds = true;
+        BitmapFactory.decodeFile(file.getAbsolutePath(), bounds);
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+            return error("not a readable image: " + file.getAbsolutePath());
+        }
+        ParsedText caption = parseEntities(account, args.optString("caption", ""));
+        final String finalPath = file.getAbsolutePath();
+        final String finalCaption = caption.text;
+        final ArrayList<TLRPC.MessageEntity> finalEntities = caption.entities;
+        final long did = r.dialogId;
+        final AtomicReference<Throwable> failure = new AtomicReference<>();
+        boolean done = runOnUiAndWait(() -> {
+            try {
+                SendMessagesHelper.prepareSendingPhoto(AccountInstance.getInstance(account),
+                        finalPath, null, did, null, null, null,
+                        finalCaption, finalEntities, null, null, 0, null, true, 0);
+            } catch (Throwable t) {
+                failure.set(t);
+            }
+        }, 20);
+        if (!done) {
+            return error("send timed out");
+        }
+        if (failure.get() != null) {
+            return error(failure.get().getMessage());
+        }
+        JSONObject data = new JSONObject();
+        data.put("sent", true);
+        data.put("chat", r.title);
+        data.put("file", file.getName());
+        return ok(data);
+    }
+
+    private static String sendFile(JSONObject args, int account) throws Exception {
+        Resolved r = resolveChatOrCurrent(account, args.optString("chat", ""));
+        File file = new File(args.getString("path"));
+        if (!file.isFile()) {
+            return error("file not found: " + args.optString("path"));
+        }
+        String mime = mimeForFile(file);
+        String caption = args.optString("caption", "");
+        final String finalPath = file.getAbsolutePath();
+        final String finalCaption = caption;
+        final String finalMime = mime;
+        final long did = r.dialogId;
+        final AtomicReference<Throwable> failure = new AtomicReference<>();
+        boolean done = runOnUiAndWait(() -> {
+            try {
+                SendMessagesHelper.prepareSendingDocument(AccountInstance.getInstance(account),
+                        finalPath, finalPath, null, finalCaption, finalMime, did,
+                        null, null, null, null, null, true, 0, null, null, false);
+            } catch (Throwable t) {
+                failure.set(t);
+            }
+        }, 20);
+        if (!done) {
+            return error("send timed out");
+        }
+        if (failure.get() != null) {
+            return error(failure.get().getMessage());
+        }
+        JSONObject data = new JSONObject();
+        data.put("sent", true);
+        data.put("chat", r.title);
+        data.put("file", file.getName());
+        return ok(data);
+    }
+
+    private static String deleteMessages(JSONObject args, int account) throws Exception {
+        Resolved r = resolveChatOrCurrent(account, args.optString("chat", ""));
+        if (r.dialogId == VeloAiDialog.VELO_AI_USER_ID) {
+            return error("cannot delete messages in the Velo-AI chat itself");
+        }
+        JSONArray ids = args.optJSONArray("message_ids");
+        if (ids == null || ids.length() == 0) {
+            return error("message_ids is empty");
+        }
+        ArrayList<Integer> list = new ArrayList<>();
+        for (int i = 0; i < ids.length(); i++) {
+            int id = ids.optInt(i, 0);
+            if (id != 0) {
+                list.add(id);
+            }
+        }
+        if (list.isEmpty()) {
+            return error("message_ids is empty");
+        }
+        boolean revoke = args.optBoolean("revoke", true);
+        final long did = r.dialogId;
+        final ArrayList<Integer> finalList = list;
+        final AtomicReference<Throwable> failure = new AtomicReference<>();
+        boolean done = runOnUiAndWait(() -> {
+            try {
+                // Same call ChatActivity itself makes when the user deletes.
+                MessagesController.getInstance(account).deleteMessages(
+                        finalList, null, null, did, 0, revoke, ChatActivity.MODE_DEFAULT);
+            } catch (Throwable t) {
+                failure.set(t);
+            }
+        }, 20);
+        if (!done) {
+            return error("delete timed out");
+        }
+        if (failure.get() != null) {
+            return error(failure.get().getMessage());
+        }
+        JSONObject data = new JSONObject();
+        data.put("deleted", list.size());
+        data.put("chat", r.title);
+        return ok(data);
+    }
+
+    private static String deleteChatHistory(JSONObject args, int account) throws Exception {
+        Resolved r = resolveChatOrCurrent(account, args.optString("chat", ""));
+        if (r.dialogId == VeloAiDialog.VELO_AI_USER_ID) {
+            return error("cannot delete the Velo-AI chat itself");
+        }
+        boolean revoke = args.optBoolean("revoke", false);
+        final long did = r.dialogId;
+        final AtomicReference<Throwable> failure = new AtomicReference<>();
+        boolean done = runOnUiAndWait(() -> {
+            try {
+                MessagesController.getInstance(account).deleteDialog(did, 1, revoke);
+            } catch (Throwable t) {
+                failure.set(t);
+            }
+        }, 20);
+        if (!done) {
+            return error("delete timed out");
+        }
+        if (failure.get() != null) {
+            return error(failure.get().getMessage());
+        }
+        JSONObject data = new JSONObject();
+        data.put("deleted", true);
+        data.put("chat", r.title);
+        return ok(data);
+    }
+
+    private static String leaveChat(JSONObject args, int account) throws Exception {
+        Resolved r = resolveChatOrCurrent(account, args.optString("chat", ""));
+        if ("user".equals(r.type) || "bot".equals(r.type)) {
+            return error("cannot leave a private chat");
+        }
+        if (r.dialogId == VeloAiDialog.VELO_AI_USER_ID) {
+            return error("cannot leave the Velo-AI chat itself");
+        }
+        TLRPC.User self = MessagesController.getInstance(account)
+                .getUser(UserConfig.getInstance(account).getClientUserId());
+        if (self == null) {
+            return error("own user is not loaded");
+        }
+        final long chatId = -r.dialogId;
+        final TLRPC.User finalSelf = self;
+        final AtomicReference<Throwable> failure = new AtomicReference<>();
+        boolean done = runOnUiAndWait(() -> {
+            try {
+                // Handles both sides: leaveChannel for channels, deleteChatUser
+                // for groups — same call ProfileActivity makes to leave.
+                MessagesController.getInstance(account)
+                        .deleteParticipantFromChat(chatId, finalSelf);
+            } catch (Throwable t) {
+                failure.set(t);
+            }
+        }, 20);
+        if (!done) {
+            return error("leave timed out");
+        }
+        if (failure.get() != null) {
+            return error(failure.get().getMessage());
+        }
+        JSONObject data = new JSONObject();
+        data.put("left", true);
+        data.put("chat", r.title);
+        return ok(data);
+    }
+
+    private static String takeScreenshot(JSONObject args, int account) throws Exception {
+        Resolved r = resolveChatOrCurrent(account, args.optString("chat", ""));
+        File shot = VeloAiController.getInstance().takePendingScreenshot();
+        if (shot == null || !shot.isFile()) {
+            // No screenshot from the bubble tap: capture whatever is on screen
+            // right now instead.
+            final AtomicReference<File> captured = new AtomicReference<>();
+            boolean done = runOnUiAndWait(
+                    () -> captured.set(VeloAiController.captureCurrentScreen()), 20);
+            if (done) {
+                shot = captured.get();
+            }
+        }
+        if (shot == null || !shot.isFile()) {
+            return error("could not capture the screen (the current screen may be protected, or the app window is not open)");
+        }
+        final String finalPath = shot.getAbsolutePath();
+        final long did = r.dialogId;
+        final AtomicReference<Throwable> failure = new AtomicReference<>();
+        boolean done = runOnUiAndWait(() -> {
+            try {
+                SendMessagesHelper.prepareSendingPhoto(AccountInstance.getInstance(account),
+                        finalPath, null, did, null, null, null,
+                        "", null, null, null, 0, null, true, 0);
+            } catch (Throwable t) {
+                failure.set(t);
+            }
+        }, 20);
+        if (!done) {
+            return error("send timed out");
+        }
+        if (failure.get() != null) {
+            return error(failure.get().getMessage());
+        }
+        JSONObject data = new JSONObject();
+        data.put("sent", true);
+        data.put("chat", r.title);
+        return ok(data);
+    }
+
+    private static String editMessage(JSONObject args, int account) throws Exception {
+        Resolved r = resolveChatOrCurrent(account, args.optString("chat", ""));
+        int messageId = args.optInt("message_id", 0);
+        if (messageId == 0) {
+            return error("message_id is missing");
+        }
+        String text = args.optString("text", "");
+        if (text.trim().isEmpty()) {
+            return error("text is empty");
+        }
+        ParsedText parsed = parseEntities(account, text);
+        TLRPC.TL_messages_editMessage req = new TLRPC.TL_messages_editMessage();
+        req.peer = r.inputPeer;
+        req.id = messageId;
+        req.message = parsed.text;
+        req.flags |= 2048; // message present (same as SendMessagesHelper)
+        if (parsed.entities != null && !parsed.entities.isEmpty()) {
+            req.entities = parsed.entities;
+            req.flags |= 8; // entities present (same as SendMessagesHelper)
+        }
+        SyncResult result = sendSync(account, req, 25);
+        if (result.error != null) {
+            return error("could not edit message: " + result.error.text);
+        }
+        JSONObject data = new JSONObject();
+        data.put("edited", true);
+        data.put("chat", r.title);
+        data.put("message_id", messageId);
         return ok(data);
     }
 }

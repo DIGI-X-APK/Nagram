@@ -6,6 +6,7 @@ import android.widget.Toast;
 import org.telegram.messenger.AndroidUtilities;
 import org.telegram.messenger.ApplicationLoader;
 import org.telegram.messenger.FileLog;
+import org.telegram.messenger.MediaDataController;
 import org.telegram.messenger.MessageObject;
 import org.telegram.messenger.MessagesController;
 import org.telegram.messenger.MessagesStorage;
@@ -59,6 +60,9 @@ public class VeloAiDialog {
         if (fragment == null) {
             return;
         }
+        // Remember which chat the user was in before opening Velo-AI, so the
+        // agent knows what "this chat" means.
+        VeloAiController.getInstance().captureCurrentChat();
         int account = fragment.getCurrentAccount();
         ensureVeloAiUser(account);
         Bundle args = new Bundle();
@@ -79,6 +83,22 @@ public class VeloAiDialog {
         try {
             MessagesController messagesController = MessagesController.getInstance(account);
             UserConfig userConfig = UserConfig.getInstance(account);
+            // [VELO-AI] Parse markdown into Telegram entities with the same
+            // helper the app uses for sending (MediaDataController.getEntities):
+            // it strips the ** / * / ` markers from the text and returns the
+            // entity list, so the reply renders bold/italic/code/links exactly
+            // like a real message instead of showing raw markdown.
+            String displayText = text;
+            ArrayList<TLRPC.MessageEntity> entities = null;
+            try {
+                CharSequence[] holder = new CharSequence[]{text};
+                entities = MediaDataController.getInstance(account).getEntities(holder, true);
+                if (holder[0] != null) {
+                    displayText = holder[0].toString();
+                }
+            } catch (Throwable e) {
+                FileLog.e(e);
+            }
             // Mirrors the local echo in SendMessagesHelper (TL_message with a
             // negative local id, empty media, HAS_FROM_ID flag).
             TLRPC.TL_message msg = new TLRPC.TL_message();
@@ -90,7 +110,10 @@ public class VeloAiDialog {
             msg.from_id = new TLRPC.TL_peerUser();
             msg.from_id.user_id = outgoing ? userConfig.getClientUserId() : VELO_AI_USER_ID;
             msg.flags |= TLRPC.MESSAGE_FLAG_HAS_FROM_ID;
-            msg.message = text;
+            msg.message = displayText;
+            if (entities != null && !entities.isEmpty()) {
+                msg.entities = entities;
+            }
             msg.media = new TLRPC.TL_messageMediaEmpty();
             msg.flags |= TLRPC.MESSAGE_FLAG_HAS_MEDIA;
             msg.out = outgoing;
