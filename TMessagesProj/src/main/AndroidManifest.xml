@@ -838,6 +838,19 @@
             android:foregroundServiceType="dataSync"
         />
         <service
+            android:name="tw.nekomimi.nekogram.settings.VeloAiFloatingService"
+            android:enabled="true"
+            android:exported="false"
+            android:foregroundServiceType="dataSync"
+        />
+        <activity
+            android:name="tw.nekomimi.nekogram.settings.VeloAiPopupActivity"
+            android:enabled="true"
+            android:exported="false"
+            android:theme="@style/Theme.TMessages.Transparent"
+            android:windowSoftInputMode="adjustResize"
+        />
+        <service
             android:name=".LocationSharingService"
             android:enabled="true"
             android:exported="true"

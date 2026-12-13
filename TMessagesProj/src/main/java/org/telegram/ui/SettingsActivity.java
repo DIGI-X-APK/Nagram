@@ -160,6 +160,7 @@ import tw.nekomimi.nekogram.helpers.remote.ExtendedHelper;
 import tw.nekomimi.nekogram.session.SessionQr;
 import tw.nekomimi.nekogram.settings.IaSettingsActivity;
 import tw.nekomimi.nekogram.settings.NekoSettingsActivity;
+import tw.nekomimi.nekogram.settings.VeloAiChatActivity;
 import tw.nekomimi.nekogram.utils.AlertUtil;
 import xyz.nextalone.nagram.NaConfig;
 import xyz.nextalone.nagram.ui.ItemOptionsPatch;
@@ -851,6 +852,7 @@ public class SettingsActivity extends BaseFragment implements NotificationCenter
 
         items.add(SettingCell.Factory.of(100, 0xFF1BA4ED, 0xFF1488E1, R.drawable.msg_settings, getString(R.string.N_Config)));
         items.add(SettingCell.Factory.of(101, 0xFF1BA4ED, 0xFF1488E1, R.drawable.msg_settings, "Velo-Config"));
+        items.add(SettingCell.Factory.of(102, 0xFF1BA4ED, 0xFF1488E1, R.drawable.msg_settings, "Velo-Ai"));
         items.add(UItem.asShadow(null));
 
         items.add(SettingCell.Factory.of(1, IconBackgroundColors.BLUE.top, IconBackgroundColors.BLUE.bottom, R.drawable.settings_account, getString(R.string.SettingsAccount), getString(R.string.SettingsAccountInfo)));
@@ -1082,6 +1084,10 @@ public class SettingsActivity extends BaseFragment implements NotificationCenter
             }
             case 101: {
                 presentFragment(new IaSettingsActivity());
+                break;
+            }
+            case 102: {
+                presentFragment(new VeloAiChatActivity());
                 break;
             }
         }
