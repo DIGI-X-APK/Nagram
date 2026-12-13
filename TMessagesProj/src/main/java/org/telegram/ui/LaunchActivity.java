@@ -282,6 +282,7 @@ import tw.nekomimi.nekogram.helpers.remote.PeerColorHelper;
 import tw.nekomimi.nekogram.helpers.remote.UpdateHelper;
 import tw.nekomimi.nekogram.helpers.remote.WallpaperHelper;
 import tw.nekomimi.nekogram.settings.NekoGhostModeActivity;
+import tw.nekomimi.nekogram.settings.VeloAiDialog;
 import tw.nekomimi.nekogram.ui.BottomBuilder;
 import tw.nekomimi.nekogram.NekoConfig;
 import tw.nekomimi.nekogram.NekoXConfig;
@@ -1713,6 +1714,22 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
         String conferenceSlug = null;
         boolean forceNotInternalForApps = intent.getBooleanExtra(EXTRA_FORCE_NOT_INTERNAL_APPS, false);
         boolean forceRequest = intent.getBooleanExtra(EXTRA_FORCE_REQUEST, false);
+
+        // [VELO-AI] Floating bubble tap: open the Velo-AI chat. Runs for both
+        // onCreate and onNewIntent (LaunchActivity is singleTask).
+        if (intent.getBooleanExtra("velo_ai_open", false)) {
+            VeloAiDialog.ensureVeloAiUser(intentAccount[0]);
+            Bundle args = new Bundle();
+            args.putLong("user_id", VeloAiDialog.VELO_AI_USER_ID);
+            if (mainFragmentsStack.isEmpty() || MessagesController.getInstance(intentAccount[0]).checkCanOpenChat(args, mainFragmentsStack.get(mainFragmentsStack.size() - 1))) {
+                ChatActivity fragment = new ChatActivity(args);
+                if (getActionBarLayout().presentFragment(new INavigationLayout.NavigationParams(fragment).setNoAnimation(true))) {
+                    pushOpened = true;
+                    LaunchActivity.dismissAllWeb();
+                }
+            }
+            return true;
+        }
 
         photoPathsArray = null;
         videoPath = null;

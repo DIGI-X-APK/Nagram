@@ -134,6 +134,12 @@ public class VeloAiController {
                 trimHistory();
             }
             saveHistory();
+            // [VELO-AI] Mirror the reply into the real Telegram chat (local-only dialog).
+            try {
+                VeloAiDialog.appendLocalMessage(account, reply, false);
+            } catch (Throwable e) {
+                FileLog.e(e);
+            }
             working = false;
             currentAgent = null;
             status = "";

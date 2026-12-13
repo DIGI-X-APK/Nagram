@@ -30,7 +30,7 @@ import org.telegram.messenger.R;
 /**
  * Foreground service that shows the Velo-AI floating bubble over the app.
  * The bubble is draggable, snaps to the nearest screen edge, and opens the
- * compact popup chat on tap. While the agent works it shows a pulsing dot.
+ * real Velo-AI Telegram chat on tap. While the agent works it shows a pulsing dot.
  * If "Draw over other apps" is not allowed, it explains why and stops
  * instead of crashing.
  */
@@ -60,7 +60,11 @@ public class VeloAiFloatingService extends Service implements VeloAiController.L
         try {
             startForeground(NOTIFICATION_ID, buildNotification());
         } catch (Throwable e) {
+            // Foreground service could not start (e.g. background FGS
+            // restriction): log and stop instead of continuing half-alive.
             FileLog.e(e);
+            stopSelf();
+            return START_NOT_STICKY;
         }
         if (!canDrawOverlays()) {
             AndroidUtilities.runOnUIThread(() -> Toast.makeText(ApplicationLoader.applicationContext,
@@ -193,9 +197,12 @@ public class VeloAiFloatingService extends Service implements VeloAiController.L
     }
 
     private void openPopup() {
+        // [VELO-AI] No custom popup anymore: open the real Telegram chat.
+        // LaunchActivity handles the "velo_ai_open" extra (onCreate + onNewIntent).
         try {
-            Intent intent = new Intent(this, VeloAiPopupActivity.class);
-            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            Intent intent = new Intent(this, org.telegram.ui.LaunchActivity.class);
+            intent.putExtra("velo_ai_open", true);
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
             startActivity(intent);
         } catch (Throwable e) {
             FileLog.e(e);
@@ -251,7 +258,8 @@ public class VeloAiFloatingService extends Service implements VeloAiController.L
 
     @Override
     public void onTimeout(int startId, int fgsType) {
-        // dataSync time limit exhausted; the bubble must stop now.
+        // With foregroundServiceType="specialUse" there is no dataSync 6h
+        // limit anymore; this only fires if the system still times us out.
         FileLog.d("VeloAiFloatingService timeout, type = " + fgsType);
         try {
             stopForeground(true);

@@ -375,6 +375,16 @@ public class ApplicationLoader extends Application {
         // frame does not wait for it.
         AndroidUtilities.runOnUIThread(() -> Utilities.globalQueue.postRunnable(
                 () -> org.telegram.utils.twidget.WidgetSandboxSession.prewarmEngine(applicationContext)), 3000);
+
+        // [VELO-AI] The bubble is a foreground service: it dies with the app
+        // process, so re-apply the saved preference on every app start.
+        // applyBubble() itself stays silent when overlay permission is denied.
+        try {
+            tw.nekomimi.nekogram.settings.VeloAiSettingsActivity.applyBubble(
+                    tw.nekomimi.nekogram.settings.VeloAiConfig.isBubbleEnabled());
+        } catch (Throwable e) {
+            FileLog.e(e);
+        }
     }
 
     public ApplicationLoader() {

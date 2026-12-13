@@ -160,7 +160,7 @@ import tw.nekomimi.nekogram.helpers.remote.ExtendedHelper;
 import tw.nekomimi.nekogram.session.SessionQr;
 import tw.nekomimi.nekogram.settings.IaSettingsActivity;
 import tw.nekomimi.nekogram.settings.NekoSettingsActivity;
-import tw.nekomimi.nekogram.settings.VeloAiChatActivity;
+import tw.nekomimi.nekogram.settings.VeloAiDialog;
 import tw.nekomimi.nekogram.utils.AlertUtil;
 import xyz.nextalone.nagram.NaConfig;
 import xyz.nextalone.nagram.ui.ItemOptionsPatch;
@@ -1087,7 +1087,7 @@ public class SettingsActivity extends BaseFragment implements NotificationCenter
                 break;
             }
             case 102: {
-                presentFragment(new VeloAiChatActivity());
+                VeloAiDialog.openChat(this);
                 break;
             }
         }

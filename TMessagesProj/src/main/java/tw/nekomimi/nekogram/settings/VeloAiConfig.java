@@ -64,7 +64,7 @@ public class VeloAiConfig {
 
     /** Floating bubble on/off. */
     public static boolean isBubbleEnabled() {
-        return prefs().getBoolean("bubble_enabled", false);
+        return prefs().getBoolean("bubble_enabled", true);
     }
 
     public static void setBubbleEnabled(boolean enabled) {

@@ -2,6 +2,9 @@ package tw.nekomimi.nekogram.settings;
 
 import android.content.Context;
 import android.content.Intent;
+import android.net.Uri;
+import android.os.Build;
+import android.provider.Settings;
 import android.view.View;
 import android.widget.EditText;
 import android.widget.Toast;
@@ -10,7 +13,9 @@ import androidx.core.content.ContextCompat;
 
 import org.telegram.messenger.AndroidUtilities;
 import org.telegram.messenger.ApplicationLoader;
+import org.telegram.messenger.FileLog;
 import org.telegram.messenger.R;
+import org.telegram.messenger.UserConfig;
 import org.telegram.ui.Components.UItem;
 import org.telegram.ui.Components.UniversalAdapter;
 import org.telegram.ui.Components.UniversalFragment;
@@ -27,6 +32,7 @@ public class VeloAiSettingsActivity extends UniversalFragment {
     private static final int ID_BUBBLE = 5;
     private static final int ID_CLEAR = 6;
     private static final int ID_COMPACT = 7;
+    private static final int ID_OVERLAY = 8;
 
     @Override
     protected CharSequence getTitle() {
@@ -53,6 +59,8 @@ public class VeloAiSettingsActivity extends UniversalFragment {
         UItem bubble = UItem.asCheck(ID_BUBBLE, "Floating bubble");
         bubble.checked = VeloAiConfig.isBubbleEnabled();
         items.add(bubble);
+        items.add(UItem.asButton(ID_OVERLAY, R.drawable.msg_settings, "Draw over other apps",
+                isOverlayGranted() ? "granted" : "not granted"));
         items.add(UItem.asShadow("A small Velo-AI icon floating over the app. Tap it to chat anywhere; it hides itself while the agent works. Needs \"Draw over other apps\" permission."));
 
         items.add(UItem.asHeader("Memory"));
@@ -67,7 +75,7 @@ public class VeloAiSettingsActivity extends UniversalFragment {
     protected void onClick(UItem item, View view, int position, float x, float y) {
         Context context = getParentActivity();
         if (item.id == ID_OPEN_CHAT) {
-            presentFragment(new VeloAiChatActivity());
+            VeloAiDialog.openChat(this);
         } else if (item.id == ID_BASE_URL) {
             askText(context, "Base URL", VeloAiConfig.getBaseUrl(),
                     value -> VeloAiConfig.setBaseUrl(value));
@@ -80,12 +88,24 @@ public class VeloAiSettingsActivity extends UniversalFragment {
         } else if (item.id == ID_BUBBLE) {
             boolean enabled = !VeloAiConfig.isBubbleEnabled();
             VeloAiConfig.setBubbleEnabled(enabled);
-            applyBubble(enabled);
+            if (enabled && !isOverlayGranted()) {
+                // Never start a service that would kill itself: send the user
+                // to the system screen first; onResume starts it on return.
+                if (context != null) {
+                    Toast.makeText(context, "Allow \"Draw over other apps\" for VeloGram to show the Velo-AI bubble", Toast.LENGTH_LONG).show();
+                }
+                openOverlaySettings(context);
+            } else {
+                applyBubble(enabled);
+            }
             if (listView != null && listView.adapter != null) {
                 listView.adapter.update(true);
             }
+        } else if (item.id == ID_OVERLAY) {
+            openOverlaySettings(context);
         } else if (item.id == ID_CLEAR) {
             VeloAiController.getInstance().clearHistory();
+            VeloAiDialog.clearHistory(UserConfig.selectedAccount);
             Toast.makeText(ApplicationLoader.applicationContext, "Memory cleared", Toast.LENGTH_SHORT).show();
             if (listView != null && listView.adapter != null) {
                 listView.adapter.update(true);
@@ -99,8 +119,47 @@ public class VeloAiSettingsActivity extends UniversalFragment {
     }
 
     @Override
+    public void onResume() {
+        super.onResume();
+        // Returning from the overlay-permission screen: start the bubble now
+        // if the toggle is ON and permission was just granted.
+        if (VeloAiConfig.isBubbleEnabled() && isOverlayGranted()) {
+            applyBubble(true);
+        }
+        if (listView != null && listView.adapter != null) {
+            listView.adapter.update(true);
+        }
+    }
+
+    @Override
     protected boolean onLongClick(UItem item, View view, int position, float x, float y) {
         return false;
+    }
+
+    /** Whether the app may draw over other apps (needed for the bubble). */
+    public static boolean isOverlayGranted() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) {
+            return true;
+        }
+        try {
+            return Settings.canDrawOverlays(ApplicationLoader.applicationContext);
+        } catch (Throwable ignored) {
+            return ApplicationLoader.canDrawOverlays;
+        }
+    }
+
+    /** Opens the system "Draw over other apps" screen for this app. */
+    public static void openOverlaySettings(Context context) {
+        if (context == null) {
+            return;
+        }
+        try {
+            Intent intent = new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                    Uri.parse("package:" + context.getPackageName()));
+            context.startActivity(intent);
+        } catch (Throwable e) {
+            FileLog.e(e);
+        }
     }
 
     /** Starts or stops the floating bubble service. */
@@ -108,12 +167,19 @@ public class VeloAiSettingsActivity extends UniversalFragment {
         Context context = ApplicationLoader.applicationContext;
         try {
             if (enabled) {
+                if (!isOverlayGranted()) {
+                    // No activity exists to ask from here (e.g. app start):
+                    // stay quiet, the settings page explains and asks.
+                    FileLog.e("VeloAiSettingsActivity: overlay permission not granted, bubble not started");
+                    return;
+                }
                 ContextCompat.startForegroundService(context,
                         new Intent(context, VeloAiFloatingService.class));
             } else {
                 context.stopService(new Intent(context, VeloAiFloatingService.class));
             }
-        } catch (Throwable ignored) {
+        } catch (Throwable e) {
+            FileLog.e(e);
         }
     }
 

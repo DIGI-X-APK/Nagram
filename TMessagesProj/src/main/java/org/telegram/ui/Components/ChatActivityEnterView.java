@@ -255,6 +255,7 @@ import tw.nekomimi.nekogram.helpers.remote.ChatExtraButtonsHelper;
 import tw.nekomimi.nekogram.transtale.TranslateDb;
 import tw.nekomimi.nekogram.transtale.Translator;
 import tw.nekomimi.nekogram.transtale.TranslatorKt;
+import tw.nekomimi.nekogram.settings.VeloAiDialog;
 import tw.nekomimi.nekogram.ui.BottomBuilder;
 import tw.nekomimi.nekogram.utils.AlertUtil;
 import tw.nekomimi.nekogram.utils.PGPUtil;
@@ -11860,6 +11861,15 @@ public class ChatActivityEnterView extends FrameLayout implements
         if (dictation != null && dictation.isBusy()) {
             return false; // [DICTATION] Enhance / style in progress: never send the old text
         }
+        // [VELO-AI] Velo-AI dialog is local-only: route the text to the agent, never to the server.
+        if (dialog_id == VeloAiDialog.VELO_AI_USER_ID) {
+            CharSequence text = messageEditText == null ? null : messageEditText.getText();
+            if (text != null && !TextUtils.isEmpty(text.toString().trim())) {
+                VeloAiDialog.handleSend(currentAccount, text.toString().trim());
+            }
+            setFieldText("");
+            return true;
+        }
         if (aiAlwaysIntercept()) {
             return true; // [AI-ALWAYS] rewritten first, sent automatically afterwards
         }
@@ -12004,6 +12014,17 @@ public class ChatActivityEnterView extends FrameLayout implements
                 return;
             }
             CharSequence message = messageEditText == null ? "" : messageEditText.getTextToUse();
+            // [VELO-AI] Scheduled-mode / long-press sends reach here directly, bypassing
+            // sendMessage(): keep text sends in the Velo-AI dialog local-only too.
+            if (dialog_id == VeloAiDialog.VELO_AI_USER_ID) {
+                if (StrUtil.isNotBlank(message)) {
+                    VeloAiDialog.handleSend(currentAccount, message.toString().trim());
+                }
+                if (messageEditText != null) {
+                    messageEditText.setTextWithoutInputAnimation("");
+                }
+                return;
+            }
             if (parentFragment != null) {
                 TLRPC.Chat chat = parentFragment.getCurrentChat();
                 if (chat != null && chat.slowmode_enabled && !ChatObject.hasAdminRights(chat)) {
