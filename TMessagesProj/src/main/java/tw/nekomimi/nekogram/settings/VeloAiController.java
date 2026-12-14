@@ -4,7 +4,7 @@ import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.os.Handler;
 import android.os.Looper;
-import android.util.LongSparseArray;
+import androidx.collection.LongSparseArray;
 import android.view.View;
 import android.view.WindowManager;
 
