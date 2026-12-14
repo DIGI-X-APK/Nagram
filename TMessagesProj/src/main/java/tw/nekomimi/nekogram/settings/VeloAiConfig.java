@@ -71,6 +71,21 @@ public class VeloAiConfig {
         prefs().edit().putBoolean("bubble_enabled", enabled).apply();
     }
 
+    /**
+     * Show the agent's work on screen (velo24): when ON, tools that open a
+     * chat navigate visibly (popup dismissed, chat presented) so the user
+     * sees what the agent is doing and screenshots show the right screen.
+     * When OFF, navigation helpers are no-ops and the agent works in the
+     * background. Default ON.
+     */
+    public static boolean isShowAgentWork() {
+        return prefs().getBoolean("show_agent_work", true);
+    }
+
+    public static void setShowAgentWork(boolean show) {
+        prefs().edit().putBoolean("show_agent_work", show).apply();
+    }
+
     /** Which screen edge the in-app bubble snapped to. */
     public static boolean isBubbleOnRightEdge() {
         return prefs().getBoolean("bubble_right_edge", true);

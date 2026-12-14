@@ -11862,10 +11862,16 @@ public class ChatActivityEnterView extends FrameLayout implements
             return false; // [DICTATION] Enhance / style in progress: never send the old text
         }
         // [VELO-AI] Velo-AI dialog is local-only: route the text to the agent, never to the server.
+        // velo24: carry the reply/quote the user set, then clear the panel.
         if (dialog_id == VeloAiDialog.VELO_AI_USER_ID) {
             CharSequence text = messageEditText == null ? null : messageEditText.getText();
             if (text != null && !TextUtils.isEmpty(text.toString().trim())) {
-                VeloAiDialog.handleSend(currentAccount, text.toString().trim());
+                MessageObject veloReply = replyingMessageObject;
+                ChatActivity.ReplyQuote veloQuote = replyingQuote;
+                setReplyingMessageObject(null, null);
+                hideTopView(true);
+                VeloAiDialog.handleSend(currentAccount, text.toString().trim(),
+                        veloReply, veloQuote);
             }
             setFieldText("");
             return true;
@@ -12018,7 +12024,13 @@ public class ChatActivityEnterView extends FrameLayout implements
             // sendMessage(): keep text sends in the Velo-AI dialog local-only too.
             if (dialog_id == VeloAiDialog.VELO_AI_USER_ID) {
                 if (StrUtil.isNotBlank(message)) {
-                    VeloAiDialog.handleSend(currentAccount, message.toString().trim());
+                    // velo24: carry the reply/quote, then clear the panel.
+                    MessageObject veloReply = replyingMessageObject;
+                    ChatActivity.ReplyQuote veloQuote = replyingQuote;
+                    setReplyingMessageObject(null, null);
+                    hideTopView(true);
+                    VeloAiDialog.handleSend(currentAccount, message.toString().trim(),
+                            veloReply, veloQuote);
                 }
                 if (messageEditText != null) {
                     messageEditText.setTextWithoutInputAnimation("");

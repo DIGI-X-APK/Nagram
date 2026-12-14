@@ -1860,6 +1860,7 @@ public class ChatActivity extends BaseFragment implements
     private final static int velo_ai_settings = 76;
     private final static int velo_ai_compact = 77;
     private final static int velo_ai_clear = 78;
+    private final static int velo_ai_stop = 79;
 
     private final static int chat_menu_topic_create = 73;
     private final static int chat_menu_topics_panel = 75;
@@ -3028,6 +3029,9 @@ public class ChatActivity extends BaseFragment implements
                 // "Deleted Account" after process death or if a deleted
                 // placeholder replaced it in memory.
                 VeloAiDialog.ensureVeloAiUser(currentAccount);
+                // [VELO-AI] Per-account shared-history merge: an account
+                // inactive during the first merge merges on this first open.
+                VeloAiDialog.maybeMigrateSharedHistory(currentAccount);
             }
             currentUser = getMessagesController().getUser(userId);
             if (currentUser == null) {
@@ -4108,6 +4112,15 @@ public class ChatActivity extends BaseFragment implements
                 } else if (id == velo_ai_settings) {
                     // [VELO-AI] Local-only dialog: agent settings behind the chat header.
                     presentFragment(new VeloAiSettingsActivity());
+                } else if (id == velo_ai_stop) {
+                    // [VELO-AI] velo24 real stop: disconnects the in-flight
+                    // request and drops queued turns.
+                    boolean stopped = VeloAiController.getInstance().stop();
+                    if (getParentActivity() != null) {
+                        Toast.makeText(getParentActivity(),
+                                stopped ? "⏹ در حال توقف…" : "ایجنت الان کاری نمی‌کنه.",
+                                Toast.LENGTH_SHORT).show();
+                    }
                 } else if (id == velo_ai_compact) {
                     // [VELO-AI] Local-only dialog: ask the model to summarise the memory.
                     String error = VeloAiController.getInstance().compactHistory();
@@ -5008,6 +5021,7 @@ public class ChatActivity extends BaseFragment implements
         // [VELO-AI] Local-only assistant dialog: own menu items, hide server-bound ones.
         if (isVeloAiDialog() && headerItem != null) {
             headerItem.lazilyAddSubItem(velo_ai_settings, R.drawable.msg_settings, "Velo-AI Settings");
+            headerItem.lazilyAddSubItem(velo_ai_stop, R.drawable.msg_cancel, "Stop agent");
             headerItem.lazilyAddSubItem(velo_ai_compact, R.drawable.msg_recent, "Compact memory");
             headerItem.lazilyAddSubItem(velo_ai_clear, R.drawable.msg_delete, "Clear history");
             headerItem.hideSubItem(clear_history);

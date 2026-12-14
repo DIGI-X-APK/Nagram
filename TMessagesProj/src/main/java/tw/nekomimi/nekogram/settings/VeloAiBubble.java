@@ -7,6 +7,7 @@ import android.graphics.Outline;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Bundle;
 import android.view.Gravity;
+import android.view.HapticFeedbackConstants;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
@@ -15,8 +16,10 @@ import android.view.Window;
 import android.view.WindowManager;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
+import android.widget.Toast;
 
 import org.telegram.messenger.AndroidUtilities;
+import org.telegram.messenger.ApplicationLoader;
 import org.telegram.messenger.FileLog;
 import org.telegram.messenger.NotificationCenter;
 import org.telegram.messenger.R;
@@ -80,6 +83,7 @@ public class VeloAiBubble implements VeloAiController.Listener,
     private ObjectAnimator pulseAnimator;
     private boolean dragging;
     private boolean wasWorking;
+    private int lastQueuedCount;
     private boolean replyReady;
     private Runnable pendingCollapse;
 
@@ -142,6 +146,30 @@ public class VeloAiBubble implements VeloAiController.Listener,
     public static void openPopup(LaunchActivity activity) {
         getInstance().attachInternal(activity);
         getInstance().openPopupInternal();
+    }
+
+    /**
+     * Dismisses the popup chat if it is showing (velo24). Agent navigation
+     * calls this before presenting a chat, since navigation behind the
+     * popup would be invisible. Safe from any thread; on the UI thread it
+     * dismisses synchronously.
+     */
+    public static void dismissPopup() {
+        if (instance == null) {
+            return;
+        }
+        if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+            instance.dismissPopupInternal();
+        } else {
+            AndroidUtilities.runOnUIThread(instance::dismissPopupInternal);
+        }
+    }
+
+    private void dismissPopupInternal() {
+        cancelPendingCollapse();
+        if (popup != null && popup.isShowing()) {
+            popup.dismiss();
+        }
     }
 
     // ------------------------------------------------------------------
@@ -292,6 +320,15 @@ public class VeloAiBubble implements VeloAiController.Listener,
         private float startX;
         private float startY;
         private boolean moved;
+        private boolean longPressFired;
+        private Runnable longPressRunnable;
+
+        private void cancelLongPress() {
+            if (longPressRunnable != null) {
+                AndroidUtilities.cancelRunOnUIThread(longPressRunnable);
+                longPressRunnable = null;
+            }
+        }
 
         @Override
         public boolean onTouch(View v, MotionEvent event) {
@@ -304,13 +341,33 @@ public class VeloAiBubble implements VeloAiController.Listener,
                     startX = v.getX();
                     startY = v.getY();
                     moved = false;
+                    longPressFired = false;
                     dragging = true;
+                    // velo24: long-press (~450ms) while the agent works =
+                    // real stop. Only armed while working, so a normal
+                    // long-press otherwise does nothing.
+                    cancelLongPress();
+                    if (VeloAiController.getInstance().isWorking()) {
+                        longPressRunnable = () -> {
+                            longPressRunnable = null;
+                            if (!moved && VeloAiController.getInstance().isWorking()) {
+                                longPressFired = true;
+                                v.performHapticFeedback(
+                                        HapticFeedbackConstants.LONG_PRESS);
+                                VeloAiController.getInstance().stop();
+                                Toast.makeText(ApplicationLoader.applicationContext,
+                                        "⏹ در حال توقف…", Toast.LENGTH_SHORT).show();
+                            }
+                        };
+                        AndroidUtilities.runOnUIThread(longPressRunnable, 450);
+                    }
                     return true;
                 case MotionEvent.ACTION_MOVE: {
                     float dx = event.getRawX() - downRawX;
                     float dy = event.getRawY() - downRawY;
                     if (Math.abs(dx) + Math.abs(dy) > AndroidUtilities.dp(8)) {
                         moved = true;
+                        cancelLongPress();
                     }
                     if (moved && parent != null) {
                         int size = AndroidUtilities.dp(BUBBLE_SIZE_DP);
@@ -326,7 +383,13 @@ public class VeloAiBubble implements VeloAiController.Listener,
                 case MotionEvent.ACTION_UP:
                 case MotionEvent.ACTION_CANCEL:
                     dragging = false;
-                    if (!moved && event.getActionMasked() == MotionEvent.ACTION_UP) {
+                    cancelLongPress();
+                    if (longPressFired) {
+                        // The long-press already stopped the agent; do not
+                        // also open the popup on release.
+                        longPressFired = false;
+                        positionBubble(true);
+                    } else if (!moved && event.getActionMasked() == MotionEvent.ACTION_UP) {
                         openPopupInternal();
                     } else if (parent != null && parent.getWidth() > 0) {
                         int size = AndroidUtilities.dp(BUBBLE_SIZE_DP);
@@ -381,6 +444,23 @@ public class VeloAiBubble implements VeloAiController.Listener,
         AndroidUtilities.runOnUIThread(() -> {
             boolean working = VeloAiController.getInstance().isWorking();
             boolean popupOpen = popup != null && popup.isShowing();
+            int queued = VeloAiController.getInstance().getQueuedCount();
+            boolean queuedGrew = queued > lastQueuedCount;
+            lastQueuedCount = queued;
+            if (working && popupOpen && queuedGrew
+                    && !VeloAiController.getInstance().isCompacting()) {
+                // A follow-up message was queued from the popup while the
+                // agent was already working: collapse the same way.
+                cancelPendingCollapse();
+                pendingCollapse = () -> {
+                    pendingCollapse = null;
+                    if (popup != null && popup.isShowing()
+                            && VeloAiController.getInstance().isWorking()) {
+                        popup.dismissAnimated();
+                    }
+                };
+                AndroidUtilities.runOnUIThread(pendingCollapse, 400);
+            }
             if (working && !wasWorking && popupOpen
                     && !VeloAiController.getInstance().isCompacting()) {
                 // A message was just sent from the popup (the only way the
@@ -445,28 +525,12 @@ public class VeloAiBubble implements VeloAiController.Listener,
             return;
         }
         try {
-            // Preserve the old bubble-tap behaviour exactly: remember which
-            // chat the user is in ("this chat") and capture the screen they
-            // were looking at, BEFORE the popup covers it. The bubble itself
-            // is hidden for the capture so it does not end up in the shot
-            // (the old system overlay was never part of the app window).
+            // Remember which chat the user is in ("this chat") BEFORE the
+            // popup covers it. (The old bubble-tap screenshot write was
+            // removed: nothing ever read the pending screenshot back —
+            // screenshot tools always capture fresh — so capturing and
+            // hiding the bubble for it was wasted work on every tap.)
             VeloAiController.getInstance().captureCurrentChat();
-            FrameLayout bubble = bubbleRef != null ? bubbleRef.get() : null;
-            int bubbleVisibility = bubble != null ? bubble.getVisibility() : View.GONE;
-            if (bubble != null) {
-                bubble.setVisibility(View.INVISIBLE);
-            }
-            java.io.File shot;
-            try {
-                shot = VeloAiController.captureCurrentScreen();
-            } finally {
-                if (bubble != null) {
-                    bubble.setVisibility(bubbleVisibility);
-                }
-            }
-            if (shot != null) {
-                VeloAiController.getInstance().setPendingScreenshot(shot);
-            }
 
             replyReady = false;
             updateDot();
@@ -575,6 +639,7 @@ public class VeloAiBubble implements VeloAiController.Listener,
         }
 
         boolean openChat(int account) {
+            VeloAiDialog.maybeMigrateSharedHistory(account);
             VeloAiDialog.ensureVeloAiUser(account);
             Bundle args = new Bundle();
             args.putLong("user_id", VeloAiDialog.VELO_AI_USER_ID);

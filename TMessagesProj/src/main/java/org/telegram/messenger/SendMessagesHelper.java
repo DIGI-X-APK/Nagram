@@ -2254,8 +2254,10 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
         }
         // [VELO-AI] Forwarding INTO the local-only Velo-AI chat: copy the
         // content locally instead of a server forward to a fake peer.
+        // velo24: real forward header; forwardFromMyName hides the author.
         if (peer == VeloAiDialog.VELO_AI_USER_ID) {
-            return VeloAiDialog.handleForwardInto(currentAccount, messages);
+            return VeloAiDialog.handleForwardInto(currentAccount, messages, true,
+                    forwardFromMyName, hideCaption);
         }
         int sendResult = 0;
         long myId = getUserConfig().getClientUserId();

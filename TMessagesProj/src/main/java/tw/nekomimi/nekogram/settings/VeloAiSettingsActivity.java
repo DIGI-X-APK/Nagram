@@ -25,6 +25,7 @@ public class VeloAiSettingsActivity extends UniversalFragment {
     private static final int ID_BUBBLE = 5;
     private static final int ID_CLEAR = 6;
     private static final int ID_COMPACT = 7;
+    private static final int ID_SHOW_WORK = 8;
 
     @Override
     protected CharSequence getTitle() {
@@ -51,7 +52,13 @@ public class VeloAiSettingsActivity extends UniversalFragment {
         UItem bubble = UItem.asCheck(ID_BUBBLE, "Floating bubble");
         bubble.checked = VeloAiConfig.isBubbleEnabled();
         items.add(bubble);
-        items.add(UItem.asShadow("A small Velo-AI icon floating inside VeloGram only, never over other apps. Drag it to move it; tap it to open a popup chat over the current screen. Sending a message collapses the popup back into the bubble while the agent works."));
+        items.add(UItem.asShadow("A small Velo-AI icon floating inside VeloGram only, never over other apps. Drag it to move it; tap it to open a popup chat over the current screen. Sending a message collapses the popup back into the bubble while the agent works. Long-press the bubble while it works to stop the agent."));
+
+        items.add(UItem.asHeader("Agent work"));
+        UItem showWork = UItem.asCheck(ID_SHOW_WORK, "Show agent work on screen");
+        showWork.checked = VeloAiConfig.isShowAgentWork();
+        items.add(showWork);
+        items.add(UItem.asShadow("When on, the agent opens chats visibly while it works, so you see what it is doing. When off, it works in the background without changing your screen."));
 
         items.add(UItem.asHeader("Memory"));
         items.add(UItem.asButton(ID_COMPACT, R.drawable.msg_select, "Compact memory",
@@ -79,6 +86,11 @@ public class VeloAiSettingsActivity extends UniversalFragment {
             boolean enabled = !VeloAiConfig.isBubbleEnabled();
             VeloAiConfig.setBubbleEnabled(enabled);
             applyBubble(enabled);
+            if (listView != null && listView.adapter != null) {
+                listView.adapter.update(true);
+            }
+        } else if (item.id == ID_SHOW_WORK) {
+            VeloAiConfig.setShowAgentWork(!VeloAiConfig.isShowAgentWork());
             if (listView != null && listView.adapter != null) {
                 listView.adapter.update(true);
             }

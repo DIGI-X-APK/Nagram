@@ -2,24 +2,26 @@ package tw.nekomimi.nekogram.settings;
 
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import android.graphics.Canvas;
+import android.media.MediaMetadataRetriever;
 import android.os.Looper;
 import android.webkit.MimeTypeMap;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
-import org.telegram.messenger.AccountInstance;
 import org.telegram.messenger.AndroidUtilities;
 import org.telegram.messenger.ApplicationLoader;
 import org.telegram.messenger.ChatObject;
 import org.telegram.messenger.DialogObject;
 import org.telegram.messenger.FileLoader;
+import org.telegram.messenger.ImageLoader;
 import org.telegram.messenger.ImageLocation;
 import org.telegram.messenger.MediaDataController;
 import org.telegram.messenger.MessageObject;
 import org.telegram.messenger.MessagesController;
 import org.telegram.messenger.MessagesStorage;
-import org.telegram.messenger.SendMessagesHelper;
 import org.telegram.messenger.UserConfig;
+import org.telegram.messenger.UserObject;
 import org.telegram.messenger.Utilities;
 import org.telegram.messenger.utils.PhotoUtilities;
 import org.telegram.messenger.utils.tlutils.TLKeyboardHelper;
@@ -35,7 +37,10 @@ import org.telegram.ui.LaunchActivity;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.util.ArrayList;
+import java.time.LocalDate;
+import java.time.Period;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.CountDownLatch;
@@ -58,6 +63,14 @@ import java.util.concurrent.atomic.AtomicReference;
  * stickers/GIFs from Telegram with vision previews, media registry +
  * forward via Saved Messages (with/without sender), replies, enriched
  * read_messages (media/buttons/links/reactions/reply-to).
+ *
+ * velo24 (part 2): global search (search_global), open_chat + visible-work
+ * navigation before actions, read_messages pagination (before_id) down to
+ * the first message, channel direct messages (monoforum), complete
+ * profiles (birthday, personal channel, monoforum, ...), fresh-only
+ * screenshots, honest previews, and server-verified sends/forwards/join/
+ * delete/leave/mark_read (verified:false where only dispatch is possible).
+ * Paid-stars sends never spend stars without allow_paid_stars consent.
  */
 public class VeloAiTools {
 
@@ -84,15 +97,24 @@ public class VeloAiTools {
             tools.put(function("list_dialogs", "Recent chats of the current account.",
                     obj(prop("limit", "integer", "how many chats, default 30, max 100")),
                     arr()));
-            tools.put(function("read_messages", "Read the last messages of a chat (newest first), including media kind, reply-to, inline buttons, links and reactions.",
+            tools.put(function("read_messages", "Read messages of a chat (newest first), including media kind, reply-to, inline buttons, links and reactions. Pagination: pass before_id = oldest_id from the previous page to read older messages; repeat until has_more is false to reach the first message of the chat. Works for public channels you have not joined. With direct=true on a channel, reads its direct-messages (monoforum) thread instead; sender (username or id) selects one sender's thread when you manage the channel.",
                     obj(prop("chat", "string", CHAT_ARG),
-                        prop("limit", "integer", "how many messages, default 20, max 50")),
+                        prop("limit", "integer", "how many messages, default 20, max 100"),
+                        prop("before_id", "integer", "optional: only messages older than this message id (use oldest_id of the previous page)"),
+                        prop("direct", "boolean", "true to read a channel's direct messages (monoforum) instead of its posts"),
+                        prop("sender", "string", "optional, with direct=true: username or id of one sender (channel managers only)")),
                     arr()));
-            tools.put(function("send_message", "Send a text message to a chat, user or bot.",
+            tools.put(function("send_message", "Send a text message to a chat, user or bot. Server-verified: returns message_id. With direct=true on a channel, sends a direct message (monoforum) to the channel; sender (username or id) replies to one sender when you manage the channel. If the chat charges paid stars, sending fails unless allow_paid_stars=true (only with the user's explicit consent).",
                     obj(prop("chat", "string", CHAT_ARG),
                         prop("text", "string", "the exact message text (required)"),
-                        prop("reply_to", "integer", "optional message id to reply to")),
+                        prop("reply_to", "integer", "optional message id to reply to"),
+                        prop("direct", "boolean", "true to send a direct message to a channel (monoforum) instead of posting"),
+                        prop("sender", "string", "optional, with direct=true: username or id of the sender to reply to (channel managers only)"),
+                        prop("allow_paid_stars", "boolean", "true only if the user explicitly agreed to pay the paid-stars price")),
                     arr("text")));
+            tools.put(function("open_chat", "Open a chat on screen so the user sees it (and screenshots show it). No-op when the show-agent-work setting is off.",
+                    obj(prop("chat", "string", CHAT_ARG)),
+                    arr()));
             tools.put(function("start_bot", "Start (activate) a bot.",
                     obj(prop("username", "string", "bot username without @ (required)"),
                         prop("start_param", "string", "optional deep-link parameter")),
@@ -101,14 +123,20 @@ public class VeloAiTools {
                     obj(prop("query", "string", "text to find (required)"),
                         prop("chat", "string", "optional username or numeric chat id; omit for global search, or use \"this chat\" for the chat the user is currently in")),
                     arr("query")));
-            tools.put(function("search_chats", "Find chats by name or username.",
+            tools.put(function("search_chats", "Find chats by name or username among the user's own dialogs (local only). For finding new/public channels, groups and bots use search_global.",
                     obj(prop("query", "string", "name or username to find (required)")),
+                    arr("query")));
+            tools.put(function("search_global", "Search ALL of Telegram (public channels, groups, bots, users) by name/username, not only joined chats. Results include dialog_id (usable directly in read_messages/get_chat_info/open_chat), type, username, members, joined flag. Research workflow: search_global -> get_chat_info/read_messages on a result -> paginate with before_id.",
+                    obj(prop("query", "string", "name or username to find (required)"),
+                        prop("limit", "integer", "how many results, default 20, max 50"),
+                        prop("broadcasts", "boolean", "true to return only channels"),
+                        prop("bots", "boolean", "true to return only bots")),
                     arr("query")));
             tools.put(function("get_me", "The current account's own profile: name, username, phone, id.",
                     obj(), arr()));
             tools.put(function("get_current_chat", "The chat the user is currently in (or was last in). Use it to resolve \"this chat\" / \"here\".",
                     obj(), arr()));
-            tools.put(function("get_chat_info", "Complete info about a user, bot, group or channel: names, usernames, bio, phone if visible, premium/verified/scam/fake, bot or not, mutual contact, last seen, common groups, description, member count, linked discussion group.",
+            tools.put(function("get_chat_info", "Complete info about a user, bot, group or channel: names, usernames, bio, birthday, personal channel, phone if visible, premium/verified/scam/fake, bot or not, mutual contact, last seen, common groups, description, member count, linked discussion group, and for channels direct_messages (monoforum) availability and price.",
                     obj(prop("chat", "string", CHAT_ARG)),
                     arr()));
             tools.put(function("set_profile_name", "Change the current account's first and last name.",
@@ -141,23 +169,37 @@ public class VeloAiTools {
                     obj(prop("from_chat", "string", "source chat: " + CHAT_ARG),
                         prop("to_chat", "string", "destination chat: " + CHAT_ARG),
                         propArray("message_ids", "message ids to forward in the source chat (required)"),
-                        prop("drop_author", "boolean", "true to hide the original sender, false to keep it (default false)")),
+                        prop("drop_author", "boolean", "true to hide the original sender, false to keep it (default false)"),
+                        prop("hide_caption", "boolean", "true to hide media captions (default false)"),
+                        prop("direct", "boolean", "true to forward into a channel's direct messages (monoforum)"),
+                        prop("sender", "string", "optional, with direct=true: sender thread (channel managers only)"),
+                        prop("allow_paid_stars", "boolean", "true only with the user's explicit consent to pay stars")),
                     arr("message_ids")));
             tools.put(function("forward_media", "Forward a registered media item (photo/GIF/sticker/file the user sent here, or from sticker/GIF lists) to a chat, via Saved Messages.",
                     obj(prop("media_id", "string", "media_id like \"m3\" (required); omit to use the latest media"),
                         prop("to_chat", "string", "destination chat: " + CHAT_ARG),
                         prop("drop_author", "boolean", "true to hide the sender name, false to keep it (default false)"),
-                        prop("caption", "string", "optional caption")),
+                        prop("caption", "string", "optional caption"),
+                        prop("hide_caption", "boolean", "true to send without caption"),
+                        prop("direct", "boolean", "true to forward into a channel's direct messages (monoforum)"),
+                        prop("sender", "string", "optional, with direct=true: sender thread (channel managers only)"),
+                        prop("allow_paid_stars", "boolean", "true only with the user's explicit consent to pay stars")),
                     arr()));
-            tools.put(function("send_photo", "Send a photo from a local file path.",
+            tools.put(function("send_photo", "Send a photo from a local file path. Server-verified: returns message_id. direct/sender/allow_paid_stars work as in send_message.",
                     obj(prop("chat", "string", CHAT_ARG),
                         prop("path", "string", "local file path of the image (required)"),
-                        prop("caption", "string", "optional caption text")),
+                        prop("caption", "string", "optional caption text"),
+                        prop("direct", "boolean", "true to send to a channel's direct messages (monoforum)"),
+                        prop("sender", "string", "optional, with direct=true: sender to reply to (channel managers only)"),
+                        prop("allow_paid_stars", "boolean", "true only with the user's explicit consent to pay stars")),
                     arr("path")));
-            tools.put(function("send_file", "Send a file from a local file path (sent as a document).",
+            tools.put(function("send_file", "Send a file from a local file path (sent as a document). Server-verified: returns message_id. direct/sender/allow_paid_stars work as in send_message.",
                     obj(prop("chat", "string", CHAT_ARG),
                         prop("path", "string", "local file path (required)"),
-                        prop("caption", "string", "optional caption text")),
+                        prop("caption", "string", "optional caption text"),
+                        prop("direct", "boolean", "true to send to a channel's direct messages (monoforum)"),
+                        prop("sender", "string", "optional, with direct=true: sender to reply to (channel managers only)"),
+                        prop("allow_paid_stars", "boolean", "true only with the user's explicit consent to pay stars")),
                     arr("path")));
             tools.put(function("list_recent_stickers", "List recent stickers; previews are shown to you as images in order.",
                     obj(prop("limit", "integer", "how many, default 12, max 24")),
@@ -169,21 +211,27 @@ public class VeloAiTools {
                     obj(prop("query", "string", "search text (required)"),
                         prop("limit", "integer", "how many, default 12, max 24")),
                     arr("query")));
-            tools.put(function("send_sticker", "Send a sticker by media_id (from list_recent_stickers or media the user sent).",
-                    obj(prop("chat", "string", CHAT_ARG),
-                        prop("media_id", "string", "media_id like \"m3\" (required)")),
-                    arr("media_id")));
-            tools.put(function("send_gif", "Send a GIF by media_id (from list_saved_gifs/search_gifs or media the user sent).",
+            tools.put(function("send_sticker", "Send a sticker by media_id (from list_recent_stickers or media the user sent). Server-verified when the sticker is a Telegram document. direct/sender/allow_paid_stars work as in send_message.",
                     obj(prop("chat", "string", CHAT_ARG),
                         prop("media_id", "string", "media_id like \"m3\" (required)"),
-                        prop("caption", "string", "optional caption text")),
+                        prop("direct", "boolean", "true to send to a channel's direct messages (monoforum)"),
+                        prop("sender", "string", "optional, with direct=true: sender to reply to (channel managers only)"),
+                        prop("allow_paid_stars", "boolean", "true only with the user's explicit consent to pay stars")),
+                    arr("media_id")));
+            tools.put(function("send_gif", "Send a GIF by media_id (from list_saved_gifs/search_gifs or media the user sent). Server-verified when the GIF is a Telegram document. direct/sender/allow_paid_stars work as in send_message.",
+                    obj(prop("chat", "string", CHAT_ARG),
+                        prop("media_id", "string", "media_id like \"m3\" (required)"),
+                        prop("caption", "string", "optional caption text"),
+                        prop("direct", "boolean", "true to send to a channel's direct messages (monoforum)"),
+                        prop("sender", "string", "optional, with direct=true: sender to reply to (channel managers only)"),
+                        prop("allow_paid_stars", "boolean", "true only with the user's explicit consent to pay stars")),
                     arr("media_id")));
             tools.put(function("react_to_message", "Add or remove an emoji reaction on a message (channel posts too). Empty emoji removes your reaction.",
                     obj(prop("chat", "string", CHAT_ARG),
                         prop("message_id", "integer", "message id (required)"),
                         prop("emoji", "string", "reaction emoji like \"❤️\" (required; empty string removes)")),
                     arr("message_id", "emoji")));
-            tools.put(function("press_button", "Press an inline button of a bot message. Returns the bot's answer/alert; URL buttons return their link.",
+            tools.put(function("press_button", "Press an inline button of a bot message. Returns the bot's answer/alert and what changed (edited message / new messages). URL and web-app buttons are NOT opened: result has pressed=false and the url.",
                     obj(prop("chat", "string", CHAT_ARG),
                         prop("message_id", "integer", "message id with the buttons (required)"),
                         prop("button", "string", "button text to press"),
@@ -192,12 +240,14 @@ public class VeloAiTools {
             tools.put(function("join_chat", "Join a public channel/group by username, or join by invite link.",
                     obj(prop("chat", "string", "username without @, or invite link like https://t.me/+AbCdEf (required)")),
                     arr("chat")));
-            tools.put(function("view_screenshot", "Capture the current screen and look at it yourself (the image is shown to you). Optionally also send it to a chat.",
-                    obj(prop("send_to", "string", "optional chat to also send the screenshot to: " + CHAT_ARG)),
+            tools.put(function("view_screenshot", "Capture a FRESH screenshot of the screen right now and look at it yourself (the image is shown to you). With chat, opens that chat first, then captures it. Optionally also send it to a chat with send_to.",
+                    obj(prop("chat", "string", "optional chat to open before capturing: " + CHAT_ARG),
+                        prop("send_to", "string", "optional chat to also send the screenshot to: " + CHAT_ARG)),
                     arr()));
-            tools.put(function("take_screenshot", "Send a screenshot of the user's screen as a photo.",
+            tools.put(function("take_screenshot", "Send a FRESH screenshot of the user's screen as a photo. With open_chat, opens that chat first, then captures it.",
                     obj(prop("chat", "string", CHAT_ARG),
-                        prop("caption", "string", "optional caption text")),
+                        prop("caption", "string", "optional caption text"),
+                        prop("open_chat", "string", "optional chat to open before capturing: " + CHAT_ARG)),
                     arr()));
             tools.put(function("edit_message", "Edit the text of a message the user sent (or a message they can edit).",
                     obj(prop("chat", "string", CHAT_ARG),
@@ -295,12 +345,16 @@ public class VeloAiTools {
                     return readMessages(args, currentAccount);
                 case "send_message":
                     return sendMessage(args, currentAccount);
+                case "open_chat":
+                    return openChat(args, currentAccount);
                 case "start_bot":
                     return startBot(args, currentAccount);
                 case "search_messages":
                     return searchMessages(args, currentAccount);
                 case "search_chats":
                     return searchChats(args, currentAccount);
+                case "search_global":
+                    return searchGlobal(args, currentAccount);
                 case "get_me":
                     return getMe(accountFromArgs(args, currentAccount));
                 case "get_current_chat":
@@ -358,6 +412,11 @@ public class VeloAiTools {
                 default:
                     return error("unknown tool: " + name);
             }
+        } catch (InterruptedException e) {
+            // Stop/deadline interrupt: restore the flag so the agent's
+            // next wait/check aborts promptly instead of running on.
+            Thread.currentThread().interrupt();
+            return error(INTERRUPTED_ERROR);
         } catch (Exception e) {
             return error(e.getMessage() == null ? "failed" : e.getMessage());
         }
@@ -442,6 +501,9 @@ public class VeloAiTools {
             return "group";
         } else if (dialog.peer instanceof TLRPC.TL_peerChannel) {
             TLRPC.Chat chat = MessagesController.getInstance(account).getChat(-dialog.id);
+            if (chat != null && chat.monoforum) {
+                return "monoforum";
+            }
             return chat != null && chat.megagroup ? "supergroup" : "channel";
         }
         return "unknown";
@@ -455,6 +517,16 @@ public class VeloAiTools {
         String type = "unknown";
         TLRPC.User user;
         TLRPC.Chat chat;
+        // velo24 direct messages (monoforum): dialogId/inputPeer already
+        // point at the monoforum chat when direct is true; monoForumPeerId
+        // is the sender dialog a channel manager is replying to (0 = none).
+        boolean direct;
+        long monoForumPeerId;
+        TLRPC.InputPeer monoForumPeerInput;
+        long sourceChannelId;
+        String sourceTitle = "";
+        long paidStars;
+        boolean monoCanManage;
 
         boolean isVeloAi() {
             return VeloAiDialog.isVeloAiDialog(dialogId);
@@ -544,32 +616,52 @@ public class VeloAiTools {
         controller.putUsers(resolved.users, false);
         controller.putChats(resolved.chats, false);
         r.dialogId = DialogObject.getPeerDialogId(resolved.peer);
+        // users/chats may carry extra objects (linked chats, participants):
+        // match the resolved peer id, never assume index 0 is the target.
         if (resolved.peer instanceof TLRPC.TL_peerUser) {
+            long userId = ((TLRPC.TL_peerUser) resolved.peer).user_id;
+            for (TLRPC.User u : resolved.users) {
+                if (u.id == userId) {
+                    r.user = u;
+                    break;
+                }
+            }
             TLRPC.TL_inputPeerUser peer = new TLRPC.TL_inputPeerUser();
-            peer.user_id = ((TLRPC.TL_peerUser) resolved.peer).user_id;
-            peer.access_hash = resolved.users.isEmpty() ? 0 : resolved.users.get(0).access_hash;
+            peer.user_id = userId;
+            peer.access_hash = r.user == null ? 0 : r.user.access_hash;
             r.inputPeer = peer;
-            if (!resolved.users.isEmpty()) {
-                r.user = resolved.users.get(0);
+            if (r.user != null) {
                 r.type = r.user.bot ? "bot" : "user";
                 r.title = userName(r.user);
             }
         } else if (resolved.peer instanceof TLRPC.TL_peerChannel) {
+            long channelId = ((TLRPC.TL_peerChannel) resolved.peer).channel_id;
+            for (TLRPC.Chat c : resolved.chats) {
+                if (c.id == channelId) {
+                    r.chat = c;
+                    break;
+                }
+            }
             TLRPC.TL_inputPeerChannel peer = new TLRPC.TL_inputPeerChannel();
-            peer.channel_id = ((TLRPC.TL_peerChannel) resolved.peer).channel_id;
-            peer.access_hash = resolved.chats.isEmpty() ? 0 : resolved.chats.get(0).access_hash;
+            peer.channel_id = channelId;
+            peer.access_hash = r.chat == null ? 0 : r.chat.access_hash;
             r.inputPeer = peer;
-            if (!resolved.chats.isEmpty()) {
-                r.chat = resolved.chats.get(0);
+            if (r.chat != null) {
                 r.type = r.chat.megagroup ? "supergroup" : "channel";
                 r.title = r.chat.title;
             }
         } else if (resolved.peer instanceof TLRPC.TL_peerChat) {
+            long chatId = ((TLRPC.TL_peerChat) resolved.peer).chat_id;
+            for (TLRPC.Chat c : resolved.chats) {
+                if (c.id == chatId) {
+                    r.chat = c;
+                    break;
+                }
+            }
             TLRPC.TL_inputPeerChat peer = new TLRPC.TL_inputPeerChat();
-            peer.chat_id = ((TLRPC.TL_peerChat) resolved.peer).chat_id;
+            peer.chat_id = chatId;
             r.inputPeer = peer;
-            if (!resolved.chats.isEmpty()) {
-                r.chat = resolved.chats.get(0);
+            if (r.chat != null) {
                 r.type = "group";
                 r.title = r.chat.title;
             }
@@ -587,7 +679,9 @@ public class VeloAiTools {
             r.title = userName(r.user);
         } else if (obj instanceof TLRPC.Chat) {
             r.chat = (TLRPC.Chat) obj;
-            r.type = ChatObject.isChannel(r.chat) ? (r.chat.megagroup ? "supergroup" : "channel") : "group";
+            r.type = r.chat.monoforum ? "monoforum"
+                    : ChatObject.isChannel(r.chat)
+                            ? (r.chat.megagroup ? "supergroup" : "channel") : "group";
             r.title = r.chat.title;
         }
     }
@@ -616,6 +710,428 @@ public class VeloAiTools {
             return r;
         }
         return resolveChat(account, c);
+    }
+
+
+    // ------------------------------------------------------------------
+    // velo24 helpers: visible work, paid stars, monoforum, verified sends
+    // ------------------------------------------------------------------
+
+    /**
+     * Best-effort visible navigation before an action on a chat (velo24):
+     * opens the chat on screen when show-agent-work is on (openChatVisibly
+     * itself no-ops when off). Never fails the action: returns a note for
+     * the tool result when navigation failed, else null.
+     */
+    private static String maybeOpenVisibly(int account, Resolved r) {
+        if (r == null || r.isVeloAi() || r.dialogId == 0) {
+            return null;
+        }
+        try {
+            if (VeloAiDialog.isChatVisiblyOpen(r.dialogId)) {
+                return null;
+            }
+            String error = VeloAiDialog.openChatVisibly(account, r.dialogId);
+            return error == null ? null : "could not open the chat on screen: " + error;
+        } catch (Throwable e) {
+            return "could not open the chat on screen: " + e.getMessage();
+        }
+    }
+
+    private static void putNavNote(JSONObject data, String note) throws Exception {
+        if (note != null && !note.isEmpty()) {
+            data.put("navigation_note", note);
+        }
+    }
+
+    /** Paid-stars price for sending to this dialog (0 = free / not charged). */
+    private static long paidStarsPrice(int account, long dialogId) {
+        try {
+            return Math.max(0, MessagesController.getInstance(account)
+                    .getSendPaidMessagesStars(dialogId));
+        } catch (Throwable e) {
+            return 0;
+        }
+    }
+
+    /**
+     * Returns an error string when sending would spend paid stars without
+     * explicit consent (allow_paid_stars=true), else null. Stars are never
+     * spent silently.
+     */
+    private static String paidStarsConsentError(Resolved r, JSONObject args) {
+        if (r.paidStars > 0 && !args.optBoolean("allow_paid_stars", false)) {
+            return "sending to " + r.title + " costs " + r.paidStars
+                    + " paid stars per message; not sent. Ask the user, and only "
+                    + "retry with allow_paid_stars=true if they explicitly agree";
+        }
+        return null;
+    }
+
+    /**
+     * Managers must name the sender thread when sending into direct
+     * messages (the UI does the same via getSendMonoForumPeerId); reading
+     * without a sender is fine. Returns an error string or null.
+     */
+    private static String monoSenderRequiredError(Resolved r) {
+        if (r.direct && r.monoCanManage && r.monoForumPeerId == 0) {
+            return "you manage " + r.title + ": specify sender=<saved_peer_id> "
+                    + "(from read_messages direct=true) to reply to one sender";
+        }
+        return null;
+    }
+
+    /** Channel direct-messages (monoforum) state for one channel. */
+    private static class MonoInfo {
+        boolean enabled;
+        long monoId;
+        TLRPC.Chat monoChat;
+        TLRPC.Chat channel;
+        long price;
+        boolean canManage;
+    }
+
+    /**
+     * Resolves a channel's monoforum. The monoforum Chat may be uncached:
+     * when fetch is true and it is missing (or direct state is unknown),
+     * TL_channels_getFullChannel is fetched — its chats include the
+     * monoforum object — and cached with putUsers/putChats.
+     */
+    private static MonoInfo monoInfo(int account, TLRPC.Chat channel, boolean fetch) {
+        MonoInfo info = new MonoInfo();
+        info.channel = channel;
+        if (channel == null) {
+            return info;
+        }
+        MessagesController controller = MessagesController.getInstance(account);
+        info.monoId = channel.linked_monoforum_id;
+        info.monoChat = info.monoId != 0 ? controller.getChat(info.monoId) : null;
+        if (fetch && ChatObject.isChannel(channel)
+                && (info.monoId == 0 || info.monoChat == null
+                        // Cached broadcast_messages_allowed may be stale
+                        // (direct messages enabled after caching): verify
+                        // once against getFullChannel before reporting
+                        // direct messages as disabled.
+                        || !channel.broadcast_messages_allowed)) {
+            try {
+                TLRPC.TL_channels_getFullChannel req =
+                        new TLRPC.TL_channels_getFullChannel();
+                req.channel = MessagesController.getInputChannel(channel);
+                SyncResult result = sendSync(account, req, 25);
+                if (result.response instanceof TLRPC.TL_messages_chatFull) {
+                    TLRPC.TL_messages_chatFull full =
+                            (TLRPC.TL_messages_chatFull) result.response;
+                    controller.putUsers(full.users, false);
+                    controller.putChats(full.chats, false);
+                    for (TLRPC.Chat c : full.chats) {
+                        if (c.id == channel.id) {
+                            info.channel = c;
+                        }
+                    }
+                    info.monoId = info.channel.linked_monoforum_id;
+                    info.monoChat = info.monoId != 0
+                            ? controller.getChat(info.monoId) : null;
+                    if (info.monoChat == null) {
+                        for (TLRPC.Chat c : full.chats) {
+                            if (c.id == info.monoId) {
+                                info.monoChat = c;
+                                break;
+                            }
+                        }
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        info.enabled = info.channel.broadcast_messages_allowed && info.monoId != 0;
+        if (info.monoId != 0) {
+            controller.putMonoForumLinkedChat(info.channel.id, info.monoId);
+        }
+        if (info.monoChat != null) {
+            info.price = info.monoChat.send_paid_messages_stars;
+        }
+        if (info.price <= 0 && info.monoId != 0) {
+            TLRPC.ChatFull monoFull = controller.getChatFull(info.monoId);
+            if (monoFull != null) {
+                info.price = monoFull.send_paid_messages_stars;
+            }
+        }
+        if (info.price <= 0) {
+            info.price = info.channel.send_paid_messages_stars;
+        }
+        info.canManage = ChatObject.canManageMonoForum(account, info.channel);
+        return info;
+    }
+
+    /**
+     * Applies direct=true / sender arguments: turns a channel Resolved into
+     * its monoforum Resolved (subscriber send/read = plain monoforum peer;
+     * manager reply to one sender = monoForumPeer set). Without direct,
+     * returns the chat unchanged except for its paid-stars price. A chat
+     * that already IS a monoforum is accepted as the direct target.
+     */
+    private static Resolved resolveDirectTarget(int account, Resolved r,
+                                                JSONObject args) throws Exception {
+        boolean direct = args.optBoolean("direct", false);
+        String sender = args.optString("sender", "").trim();
+        if (r.isVeloAi()) {
+            if (direct) {
+                throw new Exception("the Velo-AI chat has no direct messages");
+            }
+            return r;
+        }
+        if (r.chat != null && r.chat.monoforum) {
+            // Already the monoforum dialog itself.
+            r.direct = true;
+            r.sourceChannelId = r.chat.linked_monoforum_id;
+            r.monoCanManage = ChatObject.canManageMonoForum(account, r.chat);
+            if (!sender.isEmpty() && !r.monoCanManage) {
+                throw new Exception("sender=... is only for channel managers; "
+                        + "as a subscriber just use direct=true without sender");
+            }
+            applyMonoSender(account, r, sender);
+            r.paidStars = r.monoCanManage
+                    ? 0 : Math.max(r.chat.send_paid_messages_stars,
+                            paidStarsPrice(account, r.dialogId));
+            return r;
+        }
+        if (!direct) {
+            if (!sender.isEmpty()) {
+                throw new Exception("sender is only valid together with direct=true");
+            }
+            r.paidStars = paidStarsPrice(account, r.dialogId);
+            return r;
+        }
+        if (r.chat == null || !ChatObject.isChannel(r.chat) || r.chat.megagroup) {
+            throw new Exception("direct messages are only for channels; "
+                    + r.title + " is not a channel");
+        }
+        MonoInfo info = monoInfo(account, r.chat, true);
+        if (!info.enabled) {
+            throw new Exception("direct messages are not enabled for this channel ("
+                    + r.title + ")");
+        }
+        if (info.monoChat == null) {
+            throw new Exception("could not load the direct-messages chat of "
+                    + r.title + "; try get_chat_info first");
+        }
+        Resolved target = new Resolved();
+        target.dialogId = -info.monoId;
+        target.chat = info.monoChat;
+        target.type = "monoforum";
+        target.direct = true;
+        target.sourceChannelId = info.channel.id;
+        target.sourceTitle = r.title;
+        target.title = r.title + " (direct messages)";
+        target.inputPeer = MessagesController.getInstance(account)
+                .getInputPeer(target.dialogId);
+        if (target.inputPeer == null) {
+            TLRPC.TL_inputPeerChannel peer = new TLRPC.TL_inputPeerChannel();
+            peer.channel_id = info.monoId;
+            peer.access_hash = info.monoChat.access_hash;
+            target.inputPeer = peer;
+        }
+        target.monoCanManage = info.canManage;
+        if (!sender.isEmpty() && !info.canManage) {
+            throw new Exception("sender=... is only for channel managers; "
+                    + "as a subscriber just use direct=true without sender");
+        }
+        applyMonoSender(account, target, sender);
+        target.paidStars = info.canManage ? 0
+                : Math.max(info.price, paidStarsPrice(account, target.dialogId));
+        return target;
+    }
+
+    /** Sets the manager-reply sender (monoForumPeer) from a sender argument. */
+    private static void applyMonoSender(int account, Resolved target,
+                                        String sender) throws Exception {
+        if (sender == null || sender.isEmpty()) {
+            return;
+        }
+        Resolved senderResolved = resolveChat(account, sender);
+        target.monoForumPeerId = senderResolved.dialogId;
+        target.monoForumPeerInput = senderResolved.inputPeer != null
+                ? senderResolved.inputPeer
+                : MessagesController.getInstance(account)
+                        .getInputPeer(senderResolved.dialogId);
+        if (target.monoForumPeerInput == null) {
+            throw new Exception("could not resolve sender " + sender);
+        }
+    }
+
+    /** reply_to for a raw send: message reply and/or monoforum sender. */
+    private static TLRPC.InputReplyTo replyInputFor(int account, Resolved r,
+                                                    int replyToId) {
+        if (replyToId != 0) {
+            TLRPC.TL_inputReplyToMessage reply = new TLRPC.TL_inputReplyToMessage();
+            reply.reply_to_msg_id = replyToId;
+            if (r.monoForumPeerId != 0) {
+                reply.monoforum_peer_id = r.monoForumPeerInput != null
+                        ? r.monoForumPeerInput
+                        : MessagesController.getInstance(account)
+                                .getInputPeer(r.monoForumPeerId);
+                reply.flags |= 32; // monoforum_peer_id present (FLAG_5)
+            }
+            return reply;
+        }
+        if (r.monoForumPeerId != 0) {
+            TLRPC.TL_inputReplyToMonoForum reply =
+                    new TLRPC.TL_inputReplyToMonoForum();
+            reply.monoforum_peer_id = r.monoForumPeerInput != null
+                    ? r.monoForumPeerInput
+                    : MessagesController.getInstance(account)
+                            .getInputPeer(r.monoForumPeerId);
+            return reply;
+        }
+        return null;
+    }
+
+    /** Outcome of a raw, server-verified send. */
+    private static class SendOutcome {
+        int messageId;
+        String error;
+    }
+
+    /** Raw TL_messages_sendMessage + sendSync; messageId 0 = accepted, id unknown. */
+    private static SendOutcome sendTextVerified(int account, Resolved r, String text,
+                                                int replyToId) {
+        SendOutcome outcome = new SendOutcome();
+        if (r.inputPeer == null) {
+            outcome.error = "could not resolve peer for " + r.title;
+            return outcome;
+        }
+        ParsedText parsed = parseEntities(account, text);
+        TLRPC.TL_messages_sendMessage req = new TLRPC.TL_messages_sendMessage();
+        req.peer = r.inputPeer;
+        req.message = parsed.text;
+        req.random_id = Utilities.random.nextLong();
+        req.clear_draft = false;
+        TLRPC.InputReplyTo reply = replyInputFor(account, r, replyToId);
+        if (reply != null) {
+            req.reply_to = reply;
+            req.flags |= 1; // reply_to present
+        }
+        if (parsed.entities != null && !parsed.entities.isEmpty()) {
+            req.entities = parsed.entities;
+            req.flags |= 8; // entities present
+        }
+        if (r.paidStars > 0) {
+            req.flags |= 2097152; // allow_paid_stars present (FLAG_21)
+            req.allow_paid_stars = r.paidStars;
+        }
+        SyncResult result = sendSync(account, req, 30);
+        if (result.error != null) {
+            outcome.error = result.error.text;
+            return outcome;
+        }
+        if (result.response instanceof TLRPC.Updates) {
+            TLRPC.Updates updates = (TLRPC.Updates) result.response;
+            processUpdatesAsync(account, updates);
+            outcome.messageId = messageIdFromUpdates(updates, req.random_id);
+        }
+        return outcome;
+    }
+
+    /** Raw TL_messages_sendMedia + sendSync; messageId 0 = accepted, id unknown. */
+    private static SendOutcome sendMediaVerified(int account, Resolved r,
+                                                 TLRPC.InputMedia media,
+                                                 String caption, int replyToId,
+                                                 boolean updateStickersOrder) {
+        SendOutcome outcome = new SendOutcome();
+        if (r.inputPeer == null) {
+            outcome.error = "could not resolve peer for " + r.title;
+            return outcome;
+        }
+        ParsedText parsed = parseEntities(account, caption == null ? "" : caption);
+        TLRPC.TL_messages_sendMedia req = new TLRPC.TL_messages_sendMedia();
+        req.peer = r.inputPeer;
+        req.media = media;
+        req.message = parsed.text;
+        req.random_id = Utilities.random.nextLong();
+        req.clear_draft = false;
+        req.update_stickersets_order = updateStickersOrder;
+        TLRPC.InputReplyTo reply = replyInputFor(account, r, replyToId);
+        if (reply != null) {
+            req.reply_to = reply;
+            req.flags |= 1; // reply_to present
+        }
+        if (parsed.entities != null && !parsed.entities.isEmpty()) {
+            req.entities = parsed.entities;
+            req.flags |= 8; // entities present
+        }
+        if (r.paidStars > 0) {
+            req.flags |= 2097152; // allow_paid_stars present (FLAG_21)
+            req.allow_paid_stars = r.paidStars;
+        }
+        SyncResult result = sendSync(account, req, 60);
+        if (result.error != null) {
+            outcome.error = result.error.text;
+            return outcome;
+        }
+        if (result.response instanceof TLRPC.Updates) {
+            TLRPC.Updates updates = (TLRPC.Updates) result.response;
+            processUpdatesAsync(account, updates);
+            outcome.messageId = messageIdFromUpdates(updates, req.random_id);
+        }
+        return outcome;
+    }
+
+    /** New message ids carried by an Updates response (forwards, sends). */
+    private static ArrayList<Integer> newMessageIdsFromUpdates(TLRPC.Updates updates) {
+        ArrayList<Integer> ids = new ArrayList<>();
+        if (updates == null) {
+            return ids;
+        }
+        if (updates instanceof TLRPC.TL_updateShortSentMessage) {
+            int id = ((TLRPC.TL_updateShortSentMessage) updates).id;
+            if (id > 0) {
+                ids.add(id);
+            }
+            return ids;
+        }
+        if (updates instanceof TLRPC.TL_updateShortMessage
+                || updates instanceof TLRPC.TL_updateShortChatMessage) {
+            if (updates.id > 0) {
+                ids.add(updates.id);
+            }
+            return ids;
+        }
+        if (updates.updates != null) {
+            for (TLRPC.Update update : updates.updates) {
+                TLRPC.Message m = null;
+                if (update instanceof TL_update.TL_updateNewMessage) {
+                    m = ((TL_update.TL_updateNewMessage) update).message;
+                } else if (update instanceof TL_update.TL_updateNewChannelMessage) {
+                    m = ((TL_update.TL_updateNewChannelMessage) update).message;
+                }
+                if (m != null && m.id > 0 && !ids.contains(m.id)) {
+                    ids.add(m.id);
+                }
+            }
+            if (ids.isEmpty()) {
+                for (TLRPC.Update update : updates.updates) {
+                    if (update instanceof TL_update.TL_updateMessageID) {
+                        int id = ((TL_update.TL_updateMessageID) update).id;
+                        if (id > 0 && !ids.contains(id)) {
+                            ids.add(id);
+                        }
+                    }
+                }
+            }
+        }
+        return ids;
+    }
+
+    /** Adds honest verification fields for a verified-send outcome. */
+    private static void putSendVerification(JSONObject data, SendOutcome outcome)
+            throws Exception {
+        if (outcome.messageId > 0) {
+            data.put("message_id", outcome.messageId);
+            data.put("verified", true);
+        } else {
+            data.put("verified", false);
+            data.put("note", "server accepted the send but returned no message id");
+        }
     }
 
     /** Result of parsing markdown text with the app's own entity parser. */
@@ -659,8 +1175,28 @@ public class VeloAiTools {
         TLRPC.TL_error error;
     }
 
+    /**
+     * Distinct from "timeout": the wait was interrupted (user stop /
+     * deadline), so whether the request reached the server is unknown.
+     * The interrupt flag is always restored, so subsequent waits abort
+     * promptly instead of sending further requests.
+     */
+    private static final String INTERRUPTED_ERROR =
+            "interrupted: outcome unknown, the request may still have been sent";
+
+    private static SyncResult interruptedResult() {
+        SyncResult result = new SyncResult();
+        result.error = new TLRPC.TL_error();
+        result.error.text = INTERRUPTED_ERROR;
+        return result;
+    }
+
     /** Sends a raw MTProto request and waits for the answer (agent thread only). */
     private static SyncResult sendSync(int account, TLObject req, int timeoutSeconds) {
+        if (Thread.currentThread().isInterrupted()) {
+            // Stopped before sending: do not send at all.
+            return interruptedResult();
+        }
         final SyncResult result = new SyncResult();
         final CountDownLatch latch = new CountDownLatch(1);
         ConnectionsManager.getInstance(account).sendRequest(req, (response, error) -> {
@@ -671,7 +1207,12 @@ public class VeloAiTools {
         boolean answered = false;
         try {
             answered = latch.await(timeoutSeconds, TimeUnit.SECONDS);
-        } catch (InterruptedException ignored) {
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            if (result.response == null && result.error == null) {
+                return interruptedResult();
+            }
+            return result;
         }
         if (!answered && result.response == null && result.error == null) {
             result.error = new TLRPC.TL_error();
@@ -691,6 +1232,9 @@ public class VeloAiTools {
 
     /** Runs code on the UI thread and waits (agent thread only; never call from the UI thread). */
     private static boolean runOnUiAndWait(Runnable r, int timeoutSeconds) {
+        if (Thread.currentThread().isInterrupted()) {
+            return false;
+        }
         if (Looper.getMainLooper() == Looper.myLooper()) {
             r.run();
             return true;
@@ -709,7 +1253,11 @@ public class VeloAiTools {
         try {
             boolean done = latch.await(timeoutSeconds, TimeUnit.SECONDS);
             return done && thrown.get() == null;
-        } catch (InterruptedException ignored) {
+        } catch (InterruptedException e) {
+            // Restore the flag: callers report failure (not success) and
+            // subsequent waits abort promptly. The posted runnable may
+            // still run on the UI thread; outcome is unknown to us.
+            Thread.currentThread().interrupt();
             return false;
         }
     }
@@ -925,6 +1473,29 @@ public class VeloAiTools {
         if (m.post_author != null && !m.post_author.isEmpty()) {
             o.put("post_author", m.post_author);
         }
+        if (m.saved_peer_id != null) {
+            // Monoforum (channel direct messages): which sender's thread
+            // this message belongs to. Reply to that sender with
+            // send_message direct=true + sender=saved_peer_id.
+            long savedPeerId = DialogObject.getPeerDialogId(m.saved_peer_id);
+            if (savedPeerId != 0) {
+                o.put("saved_peer_id", savedPeerId);
+                if (users != null && savedPeerId > 0) {
+                    TLRPC.User savedUser = users.get(savedPeerId);
+                    if (savedUser != null) {
+                        o.put("saved_peer_name", userName(savedUser));
+                    }
+                } else if (chats != null && savedPeerId < 0) {
+                    TLRPC.Chat savedChat = chats.get(-savedPeerId);
+                    if (savedChat != null && savedChat.title != null) {
+                        o.put("saved_peer_name", savedChat.title);
+                    }
+                }
+            }
+        }
+        if (m.paid_message_stars > 0) {
+            o.put("paid_message_stars", m.paid_message_stars);
+        }
         JSONObject media = mediaJson(m);
         if (media != null) {
             o.put("media", media);
@@ -1090,20 +1661,42 @@ public class VeloAiTools {
     }
 
     private static String readMessages(JSONObject args, int account) throws Exception {
-        Resolved r = resolveChatOrCurrent(account, args.optString("chat", ""));
-        if (r.isVeloAi()) {
+        Resolved base = resolveChatOrCurrent(account, args.optString("chat", ""));
+        if (base.isVeloAi()) {
             return error("this is the Velo-AI chat itself; its messages are already in your context");
         }
-        int limit = Math.max(1, Math.min(50, args.optInt("limit", 20)));
-        TLRPC.TL_messages_getHistory req = new TLRPC.TL_messages_getHistory();
-        req.peer = r.inputPeer;
-        req.limit = limit;
+        Resolved r = resolveDirectTarget(account, base, args);
+        String navNote = maybeOpenVisibly(account, r);
+        int limit = Math.max(1, Math.min(100, args.optInt("limit", 20)));
+        int beforeId = args.optInt("before_id", 0);
+        TLObject req;
+        if (r.direct && r.monoForumPeerId != 0) {
+            // Manager reading one sender's direct-message thread.
+            TLRPC.TL_messages_getSavedHistory saved =
+                    new TLRPC.TL_messages_getSavedHistory();
+            saved.parent_peer = r.inputPeer;
+            saved.peer = r.monoForumPeerInput;
+            saved.offset_id = beforeId;
+            saved.limit = limit;
+            req = saved;
+        } else {
+            TLRPC.TL_messages_getHistory history = new TLRPC.TL_messages_getHistory();
+            history.peer = r.inputPeer;
+            history.offset_id = beforeId;
+            history.limit = limit;
+            req = history;
+        }
         SyncResult result = sendSync(account, req, 25);
         if (result.error != null || !(result.response instanceof TLRPC.messages_Messages)) {
             return error("could not read messages"
                     + (result.error != null ? ": " + result.error.text : ""));
         }
         TLRPC.messages_Messages messages = (TLRPC.messages_Messages) result.response;
+        MessagesController controller = MessagesController.getInstance(account);
+        controller.putUsers(messages.users, false);
+        controller.putChats(messages.chats, false);
+        MessagesStorage.getInstance(account).putUsersAndChats(
+                messages.users, messages.chats, true, true);
         HashMap<Long, TLRPC.User> users = new HashMap<>();
         for (TLRPC.User u : messages.users) {
             users.put(u.id, u);
@@ -1112,13 +1705,22 @@ public class VeloAiTools {
         for (TLRPC.Chat c : messages.chats) {
             chats.put(c.id, c);
         }
+        // Dedupe the pagination anchor and any repeated ids in the page.
+        ArrayList<TLRPC.Message> page = new ArrayList<>();
+        HashSet<Integer> seenIds = new HashSet<>();
+        for (TLRPC.Message m : messages.messages) {
+            if (m.id == beforeId || !seenIds.add(m.id)) {
+                continue;
+            }
+            page.add(m);
+        }
         // Reply snippets: fetch replied-to messages that are not in this page.
         HashMap<Integer, TLRPC.Message> byId = new HashMap<>();
-        for (TLRPC.Message m : messages.messages) {
+        for (TLRPC.Message m : page) {
             byId.put(m.id, m);
         }
         ArrayList<Integer> missingReplyIds = new ArrayList<>();
-        for (TLRPC.Message m : messages.messages) {
+        for (TLRPC.Message m : page) {
             if (m.reply_to != null && m.reply_to.reply_to_msg_id != 0
                     && !byId.containsKey(m.reply_to.reply_to_msg_id)
                     && !missingReplyIds.contains(m.reply_to.reply_to_msg_id)) {
@@ -1131,7 +1733,15 @@ public class VeloAiTools {
             }
         }
         JSONArray list = new JSONArray();
-        for (TLRPC.Message m : messages.messages) {
+        int oldestId = 0;
+        int newestId = 0;
+        for (TLRPC.Message m : page) {
+            if (oldestId == 0 || m.id < oldestId) {
+                oldestId = m.id;
+            }
+            if (m.id > newestId) {
+                newestId = m.id;
+            }
             JSONObject o = messageJson(m, users, chats);
             if (m.reply_to != null && m.reply_to.reply_to_msg_id != 0) {
                 TLRPC.Message replied = byId.get(m.reply_to.reply_to_msg_id);
@@ -1151,62 +1761,143 @@ public class VeloAiTools {
             }
             list.put(o);
         }
+        // Progress guard: with before_id set, has_more requires the page
+        // to actually move older than the anchor, or pagination loops.
+        boolean hasMore = !page.isEmpty() && oldestId > 1
+                && (beforeId == 0 || oldestId < beforeId)
+                && messages.messages.size() >= limit;
         JSONObject data = new JSONObject();
         data.put("chat", r.title);
         data.put("chat_id", r.dialogId);
+        if (r.direct) {
+            data.put("direct", true);
+            if (r.sourceChannelId != 0) {
+                data.put("channel_id", -r.sourceChannelId);
+            }
+            if (r.monoForumPeerId != 0) {
+                data.put("sender_id", r.monoForumPeerId);
+            }
+        }
         data.put("messages", list);
+        data.put("oldest_id", oldestId);
+        data.put("newest_id", newestId);
+        data.put("total_count", messages.count);
+        data.put("has_more", hasMore);
+        if (beforeId != 0) {
+            data.put("before_id", beforeId);
+        }
+        if (hasMore) {
+            data.put("pagination_note", "older messages exist: call read_messages "
+                    + "again with before_id=" + oldestId + " (repeat until has_more=false "
+                    + "to reach the first message)");
+        }
+        // History floor (hidden prehistory) when known from cached full info.
+        if (r.chat != null && ChatObject.isChannel(r.chat)) {
+            TLRPC.ChatFull full = controller.getChatFull(r.chat.id);
+            if (full != null) {
+                if (full.available_min_id > 0) {
+                    data.put("available_min_id", full.available_min_id);
+                    if (oldestId > 0 && oldestId <= full.available_min_id) {
+                        data.put("history_floor_note", "reached available_min_id: "
+                                + "older history is not available to this account");
+                    }
+                }
+                if (full.hidden_prehistory) {
+                    data.put("hidden_prehistory", true);
+                }
+            }
+        }
+        putNavNote(data, navNote);
+        return ok(data);
+    }
+
+    private static String openChat(JSONObject args, int account) throws Exception {
+        Resolved r = resolveChatOrCurrent(account, args.optString("chat", ""));
+        JSONObject data = new JSONObject();
+        data.put("chat", r.title);
+        data.put("chat_id", r.dialogId);
+        if (VeloAiDialog.isChatVisiblyOpen(r.dialogId)) {
+            data.put("opened", true);
+            data.put("already_open", true);
+            return ok(data);
+        }
+        String error = VeloAiDialog.openChatVisibly(account, r.dialogId);
+        if (error != null) {
+            return error(error);
+        }
+        boolean opened = VeloAiDialog.isChatVisiblyOpen(r.dialogId);
+        data.put("opened", opened);
+        if (!opened) {
+            data.put("note", VeloAiConfig.isShowAgentWork()
+                    ? "chat was presented but is not confirmed on top yet"
+                    : "show-agent-work setting is off, so the chat was not opened on screen");
+        }
         return ok(data);
     }
 
     private static String sendMessage(JSONObject args, int account) throws Exception {
-        Resolved r = resolveChatOrCurrent(account, args.optString("chat", ""));
+        Resolved base = resolveChatOrCurrent(account, args.optString("chat", ""));
         String text = args.getString("text");
         if (text == null || text.trim().isEmpty()) {
             return error("text is empty");
         }
-        if (r.isVeloAi()) {
-            VeloAiDialog.appendLocalMessage(account, text, false);
+        int replyToId = args.optInt("reply_to", 0);
+        if (base.isVeloAi()) {
+            boolean replyFound = replyToId != 0
+                    && VeloAiDialog.findLocalMessage(account, replyToId) != null;
+            int localId = VeloAiDialog.appendLocalMessage(
+                    account, text, false, replyFound ? replyToId : 0);
+            if (localId == 0) {
+                return error("could not write into the Velo-AI chat");
+            }
             JSONObject data = new JSONObject();
             data.put("sent", true);
             data.put("chat", "Velo-AI");
+            data.put("message_id", localId);
+            data.put("verified", true);
+            if (replyFound) {
+                data.put("reply_to", replyToId);
+            } else if (replyToId != 0) {
+                data.put("reply_to_note", "message " + replyToId
+                        + " was not found in the Velo-AI chat; sent without a quote");
+            }
             return ok(data);
         }
-        int replyToId = args.optInt("reply_to", 0);
-        MessageObject replyToMsg = null;
-        if (replyToId != 0) {
-            ArrayList<Integer> ids = new ArrayList<>();
-            ids.add(replyToId);
-            ArrayList<TLRPC.Message> fetched = fetchMessages(account, r, ids);
-            if (!fetched.isEmpty()) {
-                replyToMsg = new MessageObject(account, fetched.get(0), false, false);
-            }
+        Resolved r = resolveDirectTarget(account, base, args);
+        String paidError = paidStarsConsentError(r, args);
+        if (paidError != null) {
+            return error(paidError);
         }
-        final MessageObject finalReply = replyToMsg;
-        final AtomicReference<Throwable> failure = new AtomicReference<>();
-        boolean done = runOnUiAndWait(() -> {
-            try {
-                SendMessagesHelper.SendMessageParams params =
-                        SendMessagesHelper.SendMessageParams.of(text, r.dialogId);
-                params.replyToMsg = finalReply;
-                params.notify = true;
-                SendMessagesHelper.getInstance(account).sendMessage(params);
-            } catch (Throwable t) {
-                failure.set(t);
-            }
-        }, 20);
-        if (!done) {
-            return error("send timed out");
+        String monoError = monoSenderRequiredError(r);
+        if (monoError != null) {
+            return error(monoError);
         }
-        if (failure.get() != null) {
-            return error(failure.get().getMessage());
+        String navNote = maybeOpenVisibly(account, r);
+        SendOutcome outcome = sendTextVerified(account, r, text, replyToId);
+        if (outcome.error != null) {
+            return error("could not send to " + r.title + ": " + outcome.error);
         }
         JSONObject data = new JSONObject();
         data.put("sent", true);
         data.put("chat", r.title);
         data.put("chat_id", r.dialogId);
+        if (r.direct) {
+            data.put("direct", true);
+            if (r.sourceChannelId != 0) {
+                data.put("channel_id", -r.sourceChannelId);
+            }
+            if (r.monoForumPeerId != 0) {
+                data.put("sender_id", r.monoForumPeerId);
+            }
+        }
         if (replyToId != 0) {
             data.put("reply_to", replyToId);
         }
+        if (r.paidStars > 0) {
+            data.put("paid_stars", r.paidStars);
+        }
+        putSendVerification(data, outcome);
+        putNavNote(data, navNote);
         return ok(data);
     }
 
@@ -1223,14 +1914,20 @@ public class VeloAiTools {
         req.peer = r.inputPeer;
         req.random_id = Utilities.random.nextLong();
         req.start_param = args.optString("start_param", "");
+        String navNote = maybeOpenVisibly(account, r);
         SyncResult result = sendSync(account, req, 25);
         if (result.error != null) {
             return error("could not start bot: " + result.error.text);
+        }
+        if (result.response instanceof TLRPC.Updates) {
+            processUpdatesAsync(account, (TLRPC.Updates) result.response);
         }
         JSONObject data = new JSONObject();
         data.put("started", true);
         data.put("bot", r.title);
         data.put("username", r.user.username);
+        data.put("verified", true);
+        putNavNote(data, navNote);
         return ok(data);
     }
 
@@ -1255,6 +1952,8 @@ public class VeloAiTools {
                     + (result.error != null ? ": " + result.error.text : ""));
         }
         TLRPC.messages_Messages messages = (TLRPC.messages_Messages) result.response;
+        MessagesController.getInstance(account).putUsers(messages.users, false);
+        MessagesController.getInstance(account).putChats(messages.chats, false);
         HashMap<Long, TLRPC.User> users = new HashMap<>();
         for (TLRPC.User u : messages.users) {
             users.put(u.id, u);
@@ -1318,6 +2017,118 @@ public class VeloAiTools {
             }
         }
         return ok("chats", list);
+    }
+
+    /**
+     * Global search over all of Telegram (TL_contacts_search): public
+     * channels/groups/bots/users, joined or not. Results are cached
+     * (putUsers/putChats + storage) so a returned dialog_id is directly
+     * usable in read_messages/get_chat_info/open_chat, including reading
+     * a non-joined public channel by its access_hash.
+     */
+    private static String searchGlobal(JSONObject args, int account) throws Exception {
+        String query = args.getString("query").trim();
+        if (query.startsWith("@")) {
+            query = query.substring(1);
+        }
+        if (query.isEmpty()) {
+            return error("query is empty");
+        }
+        int limit = Math.max(1, Math.min(50, args.optInt("limit", 20)));
+        TLRPC.TL_contacts_search req = new TLRPC.TL_contacts_search();
+        req.q = query;
+        req.limit = limit;
+        req.broadcasts = args.optBoolean("broadcasts", false);
+        req.bots = args.optBoolean("bots", false);
+        SyncResult result = sendSync(account, req, 25);
+        if (result.error != null || !(result.response instanceof TLRPC.TL_contacts_found)) {
+            return error("global search failed"
+                    + (result.error != null ? ": " + result.error.text : ""));
+        }
+        TLRPC.TL_contacts_found found = (TLRPC.TL_contacts_found) result.response;
+        MessagesController controller = MessagesController.getInstance(account);
+        controller.putUsers(found.users, false);
+        controller.putChats(found.chats, false);
+        MessagesStorage.getInstance(account).putUsersAndChats(
+                found.users, found.chats, true, true);
+        HashMap<Long, TLRPC.User> users = new HashMap<>();
+        for (TLRPC.User u : found.users) {
+            users.put(u.id, u);
+        }
+        HashMap<Long, TLRPC.Chat> chats = new HashMap<>();
+        for (TLRPC.Chat c : found.chats) {
+            chats.put(c.id, c);
+        }
+        JSONArray list = new JSONArray();
+        HashSet<Long> seen = new HashSet<>();
+        // my_results first (joined/known), then global results, deduped.
+        ArrayList<TLRPC.Peer> ordered = new ArrayList<>();
+        ordered.addAll(found.my_results);
+        int myCount = ordered.size();
+        ordered.addAll(found.results);
+        for (int i = 0; i < ordered.size() && list.length() < limit; i++) {
+            long dialogId = DialogObject.getPeerDialogId(ordered.get(i));
+            if (dialogId == 0 || !seen.add(dialogId)) {
+                continue;
+            }
+            boolean mine = i < myCount;
+            JSONObject o = new JSONObject();
+            o.put("dialog_id", dialogId);
+            if (dialogId > 0) {
+                TLRPC.User user = users.get(dialogId);
+                if (user == null) {
+                    user = controller.getUser(dialogId);
+                }
+                if (user == null) {
+                    continue;
+                }
+                o.put("type", user.bot ? "bot" : "user");
+                o.put("title", userName(user));
+                String username = UserObject.getPublicUsername(user);
+                o.put("username", username == null ? "" : username);
+                o.put("usernames", usernamesJson(user.usernames, user.username));
+                if (user.bot && user.bot_active_users > 0) {
+                    o.put("members", user.bot_active_users);
+                }
+                o.put("verified", user.verified);
+                o.put("scam", user.scam);
+                o.put("fake", user.fake);
+                o.put("restricted", user.restricted);
+                // For users, my_results means known/started, not "joined";
+                // being a contact is reported separately, never as joined.
+                o.put("joined", mine);
+                o.put("contact", user.contact);
+            } else {
+                TLRPC.Chat chat = chats.get(-dialogId);
+                if (chat == null) {
+                    chat = controller.getChat(-dialogId);
+                }
+                if (chat == null) {
+                    continue;
+                }
+                o.put("type", ChatObject.isChannel(chat)
+                        ? (chat.megagroup ? "supergroup" : "channel") : "group");
+                o.put("title", chat.title == null ? "" : chat.title);
+                String username = ChatObject.getPublicUsername(chat);
+                o.put("username", username == null ? "" : username);
+                o.put("usernames", usernamesJson(chat.usernames, chat.username));
+                if (chat.participants_count > 0) {
+                    o.put("members", chat.participants_count);
+                }
+                o.put("verified", chat.verified);
+                o.put("scam", chat.scam);
+                o.put("fake", chat.fake);
+                o.put("restricted", chat.restricted);
+                o.put("joined", mine || !ChatObject.isNotInChat(chat));
+            }
+            list.put(o);
+        }
+        JSONObject data = new JSONObject();
+        data.put("query", query);
+        data.put("results", list);
+        data.put("note", "dialog_id works directly in read_messages/get_chat_info/"
+                + "open_chat/join_chat; description and direct-messages info via get_chat_info");
+        return ok(data);
     }
 
     private static String getMe(int account) throws Exception {
@@ -1420,10 +2231,15 @@ public class VeloAiTools {
             if (user.bot) {
                 data.put("bot_active_users", user.bot_active_users);
             }
+            if (user.send_paid_messages_stars > 0) {
+                data.put("send_paid_messages_stars", user.send_paid_messages_stars);
+            }
             TLRPC.TL_users_getFullUser req = new TLRPC.TL_users_getFullUser();
             req.id = controller.getInputUser(user);
-            SyncResult result = sendSync(account, req, 25);
-            if (result.response instanceof TLRPC.TL_users_userFull) {
+            // getInputUser can return null (no access_hash known): skip the
+            // full-user fetch cleanly instead of sending a broken request.
+            SyncResult result = req.id == null ? null : sendSync(account, req, 25);
+            if (result != null && result.response instanceof TLRPC.TL_users_userFull) {
                 TLRPC.TL_users_userFull full = (TLRPC.TL_users_userFull) result.response;
                 controller.putUsers(full.users, false);
                 controller.putChats(full.chats, false);
@@ -1435,7 +2251,129 @@ public class VeloAiTools {
                     data.put("voice_messages_forbidden", uf.voice_messages_forbidden);
                     data.put("contact_require_premium", uf.contact_require_premium);
                     if (uf.personal_channel_id != 0) {
+                        // personal_channel_id is a positive chat id;
+                        // dialog_id is its signed form for tools.
                         data.put("personal_channel_id", -uf.personal_channel_id);
+                        JSONObject personal = new JSONObject();
+                        personal.put("dialog_id", -uf.personal_channel_id);
+                        TLRPC.Chat personalChat = null;
+                        for (TLRPC.Chat c : full.chats) {
+                            if (c.id == uf.personal_channel_id) {
+                                personalChat = c;
+                                break;
+                            }
+                        }
+                        if (personalChat == null) {
+                            personalChat = controller.getChat(uf.personal_channel_id);
+                        }
+                        if (personalChat != null) {
+                            personal.put("title", personalChat.title == null
+                                    ? "" : personalChat.title);
+                            String personalUsername =
+                                    ChatObject.getPublicUsername(personalChat);
+                            personal.put("username", personalUsername == null
+                                    ? "" : personalUsername);
+                            if (personalChat.participants_count > 0) {
+                                personal.put("members",
+                                        personalChat.participants_count);
+                            }
+                        }
+                        if (uf.personal_channel_message != 0) {
+                            personal.put("message_id", uf.personal_channel_message);
+                        }
+                        data.put("personal_channel", personal);
+                    }
+                    if (uf.birthday != null) {
+                        JSONObject birthday = new JSONObject();
+                        birthday.put("day", uf.birthday.day);
+                        birthday.put("month", uf.birthday.month);
+                        LocalDate today = LocalDate.now();
+                        birthday.put("is_today", uf.birthday.day == today.getDayOfMonth()
+                                && uf.birthday.month == today.getMonthValue());
+                        if ((uf.birthday.flags & 1) != 0 && uf.birthday.year > 0) {
+                            birthday.put("year", uf.birthday.year);
+                            try {
+                                birthday.put("age", Period.between(
+                                        LocalDate.of(uf.birthday.year,
+                                                uf.birthday.month, uf.birthday.day),
+                                        today).getYears());
+                            } catch (Throwable ignored) {
+                            }
+                        }
+                        data.put("birthday", birthday);
+                    }
+                    if (uf.pinned_msg_id != 0) {
+                        data.put("pinned_msg_id", uf.pinned_msg_id);
+                    }
+                    if (uf.ttl_period > 0) {
+                        data.put("ttl_period", uf.ttl_period);
+                    }
+                    if (uf.send_paid_messages_stars > 0) {
+                        data.put("send_paid_messages_stars",
+                                uf.send_paid_messages_stars);
+                    }
+                    if (uf.noforwards_my_enabled || uf.noforwards_peer_enabled) {
+                        JSONObject noforwards = new JSONObject();
+                        noforwards.put("my_enabled", uf.noforwards_my_enabled);
+                        noforwards.put("peer_enabled", uf.noforwards_peer_enabled);
+                        data.put("noforwards", noforwards);
+                    }
+                    data.put("phone_calls_available", uf.phone_calls_available);
+                    data.put("phone_calls_private", uf.phone_calls_private);
+                    data.put("video_calls_available", uf.video_calls_available);
+                    data.put("has_scheduled", uf.has_scheduled);
+                    if (uf.stargifts_count > 0) {
+                        data.put("stargifts_count", uf.stargifts_count);
+                    }
+                    if (uf.private_forward_name != null
+                            && !uf.private_forward_name.isEmpty()) {
+                        data.put("private_forward_name", uf.private_forward_name);
+                    }
+                    if (uf.unofficial_security_risk) {
+                        data.put("unofficial_security_risk", true);
+                    }
+                    if (uf.note != null && uf.note.text != null
+                            && !uf.note.text.isEmpty()) {
+                        data.put("note", uf.note.text);
+                    }
+                    if (uf.business_intro != null || uf.business_location != null
+                            || uf.business_work_hours != null
+                            || uf.business_greeting_message != null
+                            || uf.business_away_message != null) {
+                        JSONObject business = new JSONObject();
+                        if (uf.business_intro != null) {
+                            if (uf.business_intro.title != null) {
+                                business.put("intro_title", uf.business_intro.title);
+                            }
+                            if (uf.business_intro.description != null) {
+                                business.put("intro_description",
+                                        uf.business_intro.description);
+                            }
+                        }
+                        if (uf.business_location != null) {
+                            if (uf.business_location.address != null) {
+                                business.put("location_address",
+                                        uf.business_location.address);
+                            }
+                            if (uf.business_location.geo_point != null) {
+                                business.put("location_lat",
+                                        uf.business_location.geo_point.lat);
+                                business.put("location_lon",
+                                        uf.business_location.geo_point._long);
+                            }
+                        }
+                        if (uf.business_work_hours != null) {
+                            business.put("open_now", uf.business_work_hours.open_now);
+                            if (uf.business_work_hours.timezone_id != null) {
+                                business.put("timezone",
+                                        uf.business_work_hours.timezone_id);
+                            }
+                        }
+                        business.put("has_greeting_message",
+                                uf.business_greeting_message != null);
+                        business.put("has_away_message",
+                                uf.business_away_message != null);
+                        data.put("business", business);
                     }
                     if (uf.bot_info != null) {
                         if (uf.bot_info.description != null) {
@@ -1453,6 +2391,9 @@ public class VeloAiTools {
                         }
                     }
                 }
+            } else if (result == null) {
+                data.put("full_info_error",
+                        "could not build an input user; full info skipped");
             } else if (result.error != null) {
                 data.put("full_info_error", result.error.text);
             }
@@ -1474,6 +2415,18 @@ public class VeloAiTools {
             data.put("noforwards", chat.noforwards);
             data.put("join_to_send", chat.join_to_send);
             data.put("join_request", chat.join_request);
+            data.put("gigagroup", chat.gigagroup);
+            data.put("signatures", chat.signatures);
+            data.put("monoforum", chat.monoforum);
+            if (chat.date > 0) {
+                data.put("creation_date", chat.date);
+            }
+            if (chat.pinned_msg_id != 0) {
+                data.put("pinned_msg_id", chat.pinned_msg_id);
+            }
+            if (chat.send_paid_messages_stars > 0) {
+                data.put("send_paid_messages_stars", chat.send_paid_messages_stars);
+            }
             if (chat.participants_count > 0) {
                 data.put("members", chat.participants_count);
             }
@@ -1537,6 +2490,53 @@ public class VeloAiTools {
                                 ? "this is the channel's discussion group; message it with chat = linked_discussion_id"
                                 : "linked channel/group; message it with chat = linked_discussion_id");
                     }
+                    if (cf.pinned_msg_id != 0) {
+                        data.put("pinned_msg_id", cf.pinned_msg_id);
+                    }
+                    if (cf.available_min_id > 0) {
+                        data.put("available_min_id", cf.available_min_id);
+                    }
+                    data.put("hidden_prehistory", cf.hidden_prehistory);
+                    if (cf.ttl_period > 0) {
+                        data.put("ttl_period", cf.ttl_period);
+                    }
+                    if (cf.requests_pending > 0) {
+                        data.put("requests_pending", cf.requests_pending);
+                    }
+                    if (cf.boosts_applied > 0) {
+                        data.put("boosts_applied", cf.boosts_applied);
+                    }
+                    if (cf.boosts_unrestrict > 0) {
+                        data.put("boosts_unrestrict", cf.boosts_unrestrict);
+                    }
+                    if (cf.send_paid_messages_stars > 0) {
+                        data.put("send_paid_messages_stars",
+                                cf.send_paid_messages_stars);
+                    }
+                    data.put("antispam", cf.antispam);
+                    data.put("can_set_username", cf.can_set_username);
+                    data.put("has_scheduled", cf.has_scheduled);
+                    if (cf.stargifts_count > 0) {
+                        data.put("stargifts_count", cf.stargifts_count);
+                    }
+                    if (cf.theme_emoticon != null && !cf.theme_emoticon.isEmpty()) {
+                        data.put("theme_emoticon", cf.theme_emoticon);
+                    }
+                    if (cf.location instanceof TLRPC.TL_channelLocation) {
+                        TLRPC.TL_channelLocation location =
+                                (TLRPC.TL_channelLocation) cf.location;
+                        JSONObject locationJson = new JSONObject();
+                        if (location.address != null) {
+                            locationJson.put("address", location.address);
+                        }
+                        if (location.geo_point != null) {
+                            locationJson.put("lat", location.geo_point.lat);
+                            locationJson.put("lon", location.geo_point._long);
+                        }
+                        if (locationJson.length() > 0) {
+                            data.put("location", locationJson);
+                        }
+                    }
                     if (cf.exported_invite instanceof TLRPC.TL_chatInviteExported) {
                         String link = ((TLRPC.TL_chatInviteExported) cf.exported_invite).link;
                         if (link != null && !link.isEmpty()) {
@@ -1546,6 +2546,30 @@ public class VeloAiTools {
                 }
             } else if (result.error != null) {
                 data.put("full_info_error", result.error.text);
+            }
+            if (ChatObject.isChannel(chat) && !chat.megagroup && !chat.monoforum) {
+                // Channel direct messages (monoforum). The full-channel
+                // fetch above already cached the monoforum chat when present.
+                TLRPC.Chat fresh = controller.getChat(chat.id);
+                MonoInfo info = monoInfo(account, fresh != null ? fresh : chat, false);
+                JSONObject direct = new JSONObject();
+                direct.put("enabled", info.enabled);
+                if (info.monoId != 0) {
+                    direct.put("monoforum_dialog_id", -info.monoId);
+                }
+                direct.put("send_paid_messages_stars", info.price);
+                direct.put("can_manage", info.canManage);
+                if (info.enabled) {
+                    direct.put("note", "message this channel directly with "
+                            + "send_message/read_messages chat=<this channel> direct=true"
+                            + (info.canManage
+                                    ? "; as manager add sender=<saved_peer_id> to reply to one sender"
+                                    : ""));
+                } else {
+                    direct.put("note",
+                            "direct messages are not enabled for this channel");
+                }
+                data.put("direct_messages", direct);
             }
             return ok(data);
         }
@@ -1621,7 +2645,7 @@ public class VeloAiTools {
         TLRPC.InputFile uploaded = uploadFileSync(account, temp.getAbsolutePath());
         temp.delete();
         if (uploaded == null) {
-            return error("photo upload failed");
+            return error(uploadFailedError("photo upload failed"));
         }
         TLRPC.TL_photos_uploadProfilePhoto req = new TLRPC.TL_photos_uploadProfilePhoto();
         req.file = uploaded;
@@ -1646,8 +2670,16 @@ public class VeloAiTools {
         return ok("changed", true);
     }
 
-    /** Uploads a local file and waits for the InputFile (agent thread only). */
+    /**
+     * Uploads a local file and waits for the InputFile (agent thread only).
+     * Returns null on timeout/failure/interrupt; on interrupt the flag is
+     * restored (callers check it to report INTERRUPTED_ERROR) and the
+     * upload itself may still complete in the background.
+     */
     private static TLRPC.InputFile uploadFileSync(int account, String path) {
+        if (Thread.currentThread().isInterrupted()) {
+            return null;
+        }
         final AtomicReference<TLRPC.InputFile> uploaded = new AtomicReference<>();
         final CountDownLatch latch = new CountDownLatch(1);
         FileLoader.getInstance(account).uploadFile(path, inputFile -> {
@@ -1656,9 +2688,15 @@ public class VeloAiTools {
         });
         try {
             latch.await(180, TimeUnit.SECONDS);
-        } catch (InterruptedException ignored) {
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
         }
         return uploaded.get();
+    }
+
+    /** Upload-failure error text, distinct when the wait was interrupted. */
+    private static String uploadFailedError(String fallback) {
+        return Thread.currentThread().isInterrupted() ? INTERRUPTED_ERROR : fallback;
     }
 
     /** Centre-cropped square JPEG, max 800x800 (same as the Profile Generator). */
@@ -1722,10 +2760,16 @@ public class VeloAiTools {
             filter.flags = 0;
             filter.color = -1; // no color (same as the folder editor's unset value)
             final MessagesController.DialogFilter created = filter;
-            runOnUiAndWait(() -> {
+            boolean localDone = runOnUiAndWait(() -> {
                 controller.addFilter(created, false);
                 MessagesStorage.getInstance(account).saveDialogFilter(created, false, true);
             }, 20);
+            if (!localDone) {
+                return error(Thread.currentThread().isInterrupted()
+                        ? INTERRUPTED_ERROR
+                        : "folder was not created locally (UI update did not "
+                                + "complete); not pushed to the server");
+            }
             SyncResult pushed = pushFilterToServer(account, filter);
             if (pushed.error != null) {
                 return error("folder created locally but the server rejected it: " + pushed.error.text);
@@ -1752,7 +2796,7 @@ public class VeloAiTools {
             final MessagesController.DialogFilter target = filter;
             final long did = r.dialogId;
             final boolean add = "add".equals(action);
-            runOnUiAndWait(() -> {
+            boolean localDone = runOnUiAndWait(() -> {
                 if (add) {
                     if (!target.alwaysShow.contains(did)) {
                         target.alwaysShow.add(did);
@@ -1767,6 +2811,12 @@ public class VeloAiTools {
                 controller.onFilterUpdate(target);
                 MessagesStorage.getInstance(account).saveDialogFilter(target, false, true);
             }, 20);
+            if (!localDone) {
+                return error(Thread.currentThread().isInterrupted()
+                        ? INTERRUPTED_ERROR
+                        : "folder was not changed locally (UI update did not "
+                                + "complete); not pushed to the server");
+            }
             SyncResult pushed = pushFilterToServer(account, filter);
             if (pushed.error != null) {
                 return error("folder changed locally but the server rejected it: " + pushed.error.text);
@@ -1869,16 +2919,39 @@ public class VeloAiTools {
     private static String markRead(JSONObject args, int account) throws Exception {
         Resolved r = resolveChatOrCurrent(account, args.optString("chat", ""));
         if (r.isVeloAi()) {
-            return ok("read", true);
+            JSONObject data = new JSONObject();
+            data.put("read", true);
+            data.put("verified", true);
+            return ok(data);
         }
         TLRPC.Dialog dialog = MessagesController.getInstance(account).getDialog(r.dialogId);
+        int top = dialog == null ? 0 : dialog.top_message;
+        // Raw read-history request so the result is server-verified, then
+        // the local badge is cleared the same way the UI does it.
+        TLObject req;
+        if (r.isChannel()) {
+            TLRPC.TL_channels_readHistory read = new TLRPC.TL_channels_readHistory();
+            read.channel = MessagesController.getInputChannel(r.chat);
+            read.max_id = top;
+            req = read;
+        } else {
+            TLRPC.TL_messages_readHistory read = new TLRPC.TL_messages_readHistory();
+            read.peer = r.inputPeer;
+            read.max_id = top;
+            req = read;
+        }
+        SyncResult result = sendSync(account, req, 25);
+        if (result.error != null) {
+            return error("could not mark read: " + result.error.text);
+        }
         final long did = r.dialogId;
-        final int top = dialog == null ? 0 : dialog.top_message;
+        final int finalTop = top;
         runOnUiAndWait(() -> MessagesController.getInstance(account)
-                .markDialogAsRead(did, top, 0, 0, false, 0, 0, true, 0), 20);
+                .markDialogAsRead(did, finalTop, 0, 0, false, 0, 0, true, 0), 20);
         JSONObject data = new JSONObject();
         data.put("read", true);
         data.put("chat", r.title);
+        data.put("verified", !(result.response instanceof TLRPC.TL_boolFalse));
         return ok(data);
     }
 
@@ -1902,7 +2975,7 @@ public class VeloAiTools {
 
     private static String forwardMessages(JSONObject args, int account) throws Exception {
         Resolved from = resolveChatOrCurrent(account, args.optString("from_chat", ""));
-        Resolved to = resolveChatOrCurrent(account, args.optString("to_chat", ""));
+        Resolved toBase = resolveChatOrCurrent(account, args.optString("to_chat", ""));
         ArrayList<Integer> ids = idsFromArgs(args);
         if (ids.isEmpty()) {
             return error("message_ids is empty");
@@ -1911,8 +2984,12 @@ public class VeloAiTools {
             return error("messages in the Velo-AI chat only exist on this phone; "
                     + "use forward_media with the media_id instead");
         }
-        if (to.isVeloAi()) {
-            // Copy the content into the local Velo-AI chat so the user sees it.
+        boolean dropAuthor = args.optBoolean("drop_author", false);
+        boolean hideCaption = args.optBoolean("hide_caption", false);
+        if (toBase.isVeloAi()) {
+            String navNote = maybeOpenVisibly(account, from);
+            // Copy the content into the local Velo-AI chat so the user sees it,
+            // keeping or hiding attribution exactly as asked.
             ArrayList<TLRPC.Message> fetched = fetchMessages(account, from, ids);
             if (fetched.isEmpty()) {
                 return error("could not fetch those messages from " + from.title);
@@ -1921,13 +2998,32 @@ public class VeloAiTools {
             for (TLRPC.Message m : fetched) {
                 objects.add(new MessageObject(account, m, false, false));
             }
-            int copied = VeloAiDialog.handleForwardInto(account, objects, false);
+            int copied = VeloAiDialog.handleForwardInto(
+                    account, objects, false, dropAuthor, hideCaption);
+            if (copied == 0) {
+                return error("nothing was copied into the Velo-AI chat");
+            }
             JSONObject data = new JSONObject();
             data.put("forwarded", copied);
+            data.put("requested", ids.size());
             data.put("from", from.title);
             data.put("to", "Velo-AI");
+            data.put("attribution", dropAuthor ? "hidden" : "kept");
+            data.put("hide_caption", hideCaption);
+            data.put("verified", true);
+            putNavNote(data, navNote);
             return ok(data);
         }
+        Resolved to = resolveDirectTarget(account, toBase, args);
+        String paidError = paidStarsConsentError(to, args);
+        if (paidError != null) {
+            return error(paidError);
+        }
+        String monoError = monoSenderRequiredError(to);
+        if (monoError != null) {
+            return error(monoError);
+        }
+        String navNote = maybeOpenVisibly(account, to);
         TLRPC.TL_messages_forwardMessages req = new TLRPC.TL_messages_forwardMessages();
         // from_peer is a real peer only for channels; otherwise empty
         // (same as SendMessagesHelper builds it).
@@ -1937,19 +3033,44 @@ public class VeloAiTools {
             req.id.add(id);
             req.random_id.add(Utilities.random.nextLong());
         }
-        req.drop_author = args.optBoolean("drop_author", false);
+        req.drop_author = dropAuthor;
+        req.drop_media_captions = hideCaption;
+        TLRPC.InputReplyTo reply = replyInputFor(account, to, 0);
+        if (reply != null) {
+            req.reply_to = reply;
+        }
+        if (to.paidStars > 0) {
+            req.flags |= 2097152; // allow_paid_stars present (FLAG_21)
+            req.allow_paid_stars = to.paidStars * ids.size();
+        }
         SyncResult result = sendSync(account, req, 30);
         if (result.error != null) {
             return error("could not forward: " + result.error.text);
         }
+        ArrayList<Integer> landed = new ArrayList<>();
         if (result.response instanceof TLRPC.Updates) {
-            processUpdatesAsync(account, (TLRPC.Updates) result.response);
+            TLRPC.Updates updates = (TLRPC.Updates) result.response;
+            landed = newMessageIdsFromUpdates(updates);
+            processUpdatesAsync(account, updates);
+        }
+        if (landed.isEmpty()) {
+            return error("forward was accepted but no new messages landed in "
+                    + to.title + " (0 of " + ids.size() + ")");
         }
         JSONObject data = new JSONObject();
-        data.put("forwarded", ids.size());
+        data.put("forwarded", landed.size());
+        data.put("requested", ids.size());
+        JSONArray landedIds = new JSONArray();
+        for (int id : landed) {
+            landedIds.put(id);
+        }
+        data.put("message_ids", landedIds);
         data.put("from", from.title);
         data.put("to", to.title);
-        data.put("drop_author", req.drop_author);
+        data.put("drop_author", dropAuthor);
+        data.put("hide_caption", hideCaption);
+        data.put("verified", true);
+        putNavNote(data, navNote);
         return ok(data);
     }
 
@@ -1967,31 +3088,49 @@ public class VeloAiTools {
                     ? "no media registered yet; ask the user to send the media here first"
                     : "media " + mediaId + " not found");
         }
-        Resolved to = resolveChatOrCurrent(account, args.optString("to_chat", ""));
+        Resolved toBase = resolveChatOrCurrent(account, args.optString("to_chat", ""));
         boolean dropAuthor = args.optBoolean("drop_author", false);
-        String caption = args.has("caption") ? args.optString("caption", "") : item.caption;
-        if (to.isVeloAi()) {
+        String caption = args.optBoolean("hide_caption", false) ? ""
+                : args.has("caption") ? args.optString("caption", "") : item.caption;
+        if (toBase.isVeloAi()) {
+            Resolved to = toBase;
             boolean done = appendItemToVeloChat(account, item, caption);
             if (!done) {
                 return error("could not put media " + item.id + " into the Velo-AI chat");
             }
             JSONObject data = new JSONObject();
-            data.put("forwarded", true);
+            data.put("forwarded", 1);
+            data.put("requested", 1);
             data.put("media_id", item.id);
             data.put("to", "Velo-AI");
+            data.put("attribution", dropAuthor ? "hidden" : "kept");
+            data.put("verified", true);
             return ok(data);
         }
+        Resolved to = resolveDirectTarget(account, toBase, args);
+        String paidError = paidStarsConsentError(to, args);
+        if (paidError != null) {
+            return error(paidError);
+        }
+        String monoError = monoSenderRequiredError(to);
+        if (monoError != null) {
+            return error(monoError);
+        }
+        String navNote = maybeOpenVisibly(account, to);
         int savedMessageId = sendItemToSaved(account, item, caption);
         if (savedMessageId == 0) {
             return error("could not upload media " + item.id + " to Saved Messages");
         }
         long selfId = UserConfig.getInstance(account).getClientUserId();
-        if (to.dialogId == selfId) {
+        if (to.dialogId == selfId && !to.direct) {
             JSONObject data = new JSONObject();
-            data.put("forwarded", true);
+            data.put("forwarded", 1);
+            data.put("requested", 1);
             data.put("media_id", item.id);
             data.put("to", "Saved Messages");
             data.put("message_id", savedMessageId);
+            data.put("verified", true);
+            putNavNote(data, navNote);
             return ok(data);
         }
         TLRPC.TL_messages_forwardMessages req = new TLRPC.TL_messages_forwardMessages();
@@ -2000,47 +3139,64 @@ public class VeloAiTools {
         req.id.add(savedMessageId);
         req.random_id.add(Utilities.random.nextLong());
         req.drop_author = dropAuthor;
+        TLRPC.InputReplyTo reply = replyInputFor(account, to, 0);
+        if (reply != null) {
+            req.reply_to = reply;
+        }
+        if (to.paidStars > 0) {
+            req.flags |= 2097152; // allow_paid_stars present (FLAG_21)
+            req.allow_paid_stars = to.paidStars;
+        }
         SyncResult result = sendSync(account, req, 30);
         if (result.error != null) {
             return error("media reached Saved Messages but forwarding failed: "
                     + result.error.text);
         }
+        ArrayList<Integer> landed = new ArrayList<>();
         if (result.response instanceof TLRPC.Updates) {
-            processUpdatesAsync(account, (TLRPC.Updates) result.response);
+            TLRPC.Updates updates = (TLRPC.Updates) result.response;
+            landed = newMessageIdsFromUpdates(updates);
+            processUpdatesAsync(account, updates);
+        }
+        if (landed.isEmpty()) {
+            return error("media reached Saved Messages but no forwarded message "
+                    + "landed in " + to.title);
         }
         JSONObject data = new JSONObject();
-        data.put("forwarded", true);
+        data.put("forwarded", landed.size());
+        data.put("requested", 1);
+        data.put("message_id", landed.get(0));
         data.put("media_id", item.id);
         data.put("kind", item.kind);
         data.put("to", to.title);
         data.put("drop_author", dropAuthor);
         data.put("saved_message_id", savedMessageId);
+        data.put("verified", true);
+        putNavNote(data, navNote);
         return ok(data);
     }
 
     private static boolean appendItemToVeloChat(int account, VeloAiMedia.Item item,
                                                 String caption) {
         if (item.document != null) {
-            VeloAiDialog.appendLocalDocument(account, item.document, caption, false);
-            return true;
+            return VeloAiDialog.appendLocalDocument(
+                    account, item.document, caption, false) != 0;
         }
         if (item.photo != null) {
             TLRPC.TL_messageMediaPhoto media = new TLRPC.TL_messageMediaPhoto();
             media.flags |= 3;
             media.photo = item.photo;
-            VeloAiDialog.appendLocalMediaMessage(account, media, caption, null,
-                    false, 0, item.path);
-            return true;
+            return VeloAiDialog.appendLocalMediaMessage(account, media, caption, null,
+                    false, 0, item.path) != 0;
         }
         if (item.path != null && new File(item.path).isFile()) {
             if ("photo".equals(item.kind)) {
                 return VeloAiDialog.appendLocalPhotoFile(account,
                         new File(item.path), caption, false);
             }
-            VeloAiDialog.appendLocalMessage(account,
+            return VeloAiDialog.appendLocalMessage(account,
                     "[" + item.kind + " " + item.description + "] "
-                            + (caption == null ? "" : caption), false);
-            return true;
+                            + (caption == null ? "" : caption), false) != 0;
         }
         return false;
     }
@@ -2167,7 +3323,7 @@ public class VeloAiTools {
     }
 
     private static String sendPhoto(JSONObject args, int account) throws Exception {
-        Resolved r = resolveChatOrCurrent(account, args.optString("chat", ""));
+        Resolved base = resolveChatOrCurrent(account, args.optString("chat", ""));
         File file = new File(args.getString("path"));
         if (!file.isFile()) {
             return error("photo file not found: " + args.optString("path"));
@@ -2179,77 +3335,109 @@ public class VeloAiTools {
             return error("not a readable image: " + file.getAbsolutePath());
         }
         String caption = args.optString("caption", "");
-        if (r.isVeloAi()) {
-            boolean done = VeloAiDialog.appendLocalPhotoFile(account, file, caption, false);
-            return done ? ok("sent", true) : error("could not put the photo into the Velo-AI chat");
-        }
-        ParsedText parsed = parseEntities(account, caption);
-        final String finalPath = file.getAbsolutePath();
-        final String finalCaption = parsed.text;
-        final ArrayList<TLRPC.MessageEntity> finalEntities = parsed.entities;
-        final long did = r.dialogId;
-        final AtomicReference<Throwable> failure = new AtomicReference<>();
-        boolean done = runOnUiAndWait(() -> {
-            try {
-                SendMessagesHelper.prepareSendingPhoto(AccountInstance.getInstance(account),
-                        finalPath, null, did, null, null, null,
-                        finalCaption, finalEntities, null, null, 0, null, true, 0);
-            } catch (Throwable t) {
-                failure.set(t);
+        if (base.isVeloAi()) {
+            boolean done = VeloAiDialog.appendLocalPhotoFile(
+                    account, file, caption, false, args.optInt("reply_to", 0));
+            if (!done) {
+                return error("could not put the photo into the Velo-AI chat");
             }
-        }, 20);
-        if (!done) {
-            return error("send timed out");
+            JSONObject data = new JSONObject();
+            data.put("sent", true);
+            data.put("chat", "Velo-AI");
+            data.put("verified", true);
+            return ok(data);
         }
-        if (failure.get() != null) {
-            return error(failure.get().getMessage());
+        Resolved r = resolveDirectTarget(account, base, args);
+        String paidError = paidStarsConsentError(r, args);
+        if (paidError != null) {
+            return error(paidError);
+        }
+        String monoError = monoSenderRequiredError(r);
+        if (monoError != null) {
+            return error(monoError);
+        }
+        String navNote = maybeOpenVisibly(account, r);
+        // Upload + raw sendMedia so acceptance is server-verified.
+        TLRPC.InputFile uploaded = uploadFileSync(account, file.getAbsolutePath());
+        if (uploaded == null) {
+            return error(uploadFailedError("photo upload failed"));
+        }
+        TLRPC.TL_inputMediaUploadedPhoto media =
+                new TLRPC.TL_inputMediaUploadedPhoto();
+        media.file = uploaded;
+        SendOutcome outcome = sendMediaVerified(
+                account, r, media, caption, args.optInt("reply_to", 0), false);
+        if (outcome.error != null) {
+            return error("could not send photo to " + r.title + ": " + outcome.error);
         }
         JSONObject data = new JSONObject();
         data.put("sent", true);
         data.put("chat", r.title);
+        data.put("chat_id", r.dialogId);
         data.put("file", file.getName());
+        putSendVerification(data, outcome);
+        putNavNote(data, navNote);
         return ok(data);
     }
 
     private static String sendFile(JSONObject args, int account) throws Exception {
-        Resolved r = resolveChatOrCurrent(account, args.optString("chat", ""));
+        Resolved base = resolveChatOrCurrent(account, args.optString("chat", ""));
         File file = new File(args.getString("path"));
         if (!file.isFile()) {
             return error("file not found: " + args.optString("path"));
         }
         String mime = mimeForFile(file);
         String caption = args.optString("caption", "");
-        if (r.isVeloAi()) {
+        if (base.isVeloAi()) {
             VeloAiMedia.Item item = VeloAiMedia.register("file", file.getName(),
                     file.getAbsolutePath(), null, null, caption);
-            VeloAiDialog.appendLocalMessage(account,
-                    "[file " + file.getName() + " (" + item.id + ")] " + caption, false);
-            return ok("sent", true);
-        }
-        final String finalPath = file.getAbsolutePath();
-        final String finalCaption = caption;
-        final String finalMime = mime;
-        final long did = r.dialogId;
-        final AtomicReference<Throwable> failure = new AtomicReference<>();
-        boolean done = runOnUiAndWait(() -> {
-            try {
-                SendMessagesHelper.prepareSendingDocument(AccountInstance.getInstance(account),
-                        finalPath, finalPath, null, finalCaption, finalMime, did,
-                        null, null, null, null, null, true, 0, null, null, false);
-            } catch (Throwable t) {
-                failure.set(t);
+            int localId = VeloAiDialog.appendLocalMessage(account,
+                    "[file " + file.getName() + " (" + item.id + ")] " + caption,
+                    false, args.optInt("reply_to", 0));
+            if (localId == 0) {
+                return error("could not put the file into the Velo-AI chat");
             }
-        }, 20);
-        if (!done) {
-            return error("send timed out");
+            JSONObject data = new JSONObject();
+            data.put("sent", true);
+            data.put("chat", "Velo-AI");
+            data.put("message_id", localId);
+            data.put("verified", true);
+            return ok(data);
         }
-        if (failure.get() != null) {
-            return error(failure.get().getMessage());
+        Resolved r = resolveDirectTarget(account, base, args);
+        String paidError = paidStarsConsentError(r, args);
+        if (paidError != null) {
+            return error(paidError);
+        }
+        String monoError = monoSenderRequiredError(r);
+        if (monoError != null) {
+            return error(monoError);
+        }
+        String navNote = maybeOpenVisibly(account, r);
+        TLRPC.InputFile uploaded = uploadFileSync(account, file.getAbsolutePath());
+        if (uploaded == null) {
+            return error(uploadFailedError("file upload failed"));
+        }
+        TLRPC.TL_inputMediaUploadedDocument media =
+                new TLRPC.TL_inputMediaUploadedDocument();
+        media.file = uploaded;
+        media.mime_type = mime;
+        TLRPC.TL_documentAttributeFilename name =
+                new TLRPC.TL_documentAttributeFilename();
+        name.file_name = file.getName();
+        media.attributes.add(name);
+        SendOutcome outcome = sendMediaVerified(
+                account, r, media, caption, args.optInt("reply_to", 0), false);
+        if (outcome.error != null) {
+            return error("could not send file to " + r.title + ": " + outcome.error);
         }
         JSONObject data = new JSONObject();
         data.put("sent", true);
         data.put("chat", r.title);
+        data.put("chat_id", r.dialogId);
         data.put("file", file.getName());
+        putSendVerification(data, outcome);
+        putNavNote(data, navNote);
         return ok(data);
     }
 
@@ -2259,8 +3447,15 @@ public class VeloAiTools {
 
     /**
      * Registers documents, queues their previews for the model's vision and
-     * returns the JSON list. Preview files are downloaded if needed (bounded
-     * wait); items without a preview are still listed.
+     * returns the JSON list. velo24 preview honesty: downloads are kicked
+     * off for all items in parallel, each item gets its own slice of an
+     * overall ~20s budget (one slow item cannot starve the rest),
+     * stripped thumbnails are decoded directly, GIF/video documents fall
+     * back to a downloaded first frame, and every queued file is validated
+     * decodable. Items without a real preview get a gray placeholder and
+     * preview:false + preview_source:"placeholder" — never a silent drop,
+     * and image order always matches list order (each image is also
+     * labelled with its media_id for the model).
      */
     private static JSONArray registerDocumentsWithPreviews(int account,
                                                            ArrayList<TLRPC.Document> documents,
@@ -2283,35 +3478,219 @@ public class VeloAiTools {
             }
             list.put(o);
         }
-        // Kick off thumbnail downloads, then wait briefly for the files.
-        ArrayList<File> previewFiles = new ArrayList<>();
+        // Kick off all downloads first so they run in parallel.
         for (VeloAiMedia.Item item : registered) {
-            File preview = VeloAiDialog.previewFile(account, item.document, null);
-            if (preview == null) {
+            if (thumbFile(account, item.document) == null) {
                 requestThumbDownload(account, item.document);
-            }
-            previewFiles.add(preview);
-        }
-        long deadline = System.currentTimeMillis() + 8000;
-        for (int i = 0; i < registered.size(); i++) {
-            File preview = previewFiles.get(i);
-            while (preview == null && System.currentTimeMillis() < deadline) {
-                try {
-                    Thread.sleep(150);
-                } catch (InterruptedException ignored) {
-                    break;
+                // No usable thumb at all: for GIF/video, download the
+                // document itself (bounded size) for a first-frame preview.
+                if (("gif".equals(item.kind) || "video".equals(item.kind))
+                        && item.document.size > 0
+                        && item.document.size <= 8 * 1024 * 1024
+                        && usableThumb(item.document) == null) {
+                    try {
+                        FileLoader.getInstance(account).loadFile(
+                                item.document, null, 0, 1);
+                    } catch (Throwable ignored) {
+                    }
                 }
-                preview = VeloAiDialog.previewFile(account, registered.get(i).document, null);
             }
-            // Always queue exactly one image per item (a placeholder when the
-            // preview could not be downloaded) so image order always matches
-            // the list order and the model cannot pick the wrong item.
+        }
+        long overallDeadline = System.currentTimeMillis() + 20000;
+        for (int i = 0; i < registered.size(); i++) {
+            VeloAiMedia.Item item = registered.get(i);
+            File preview = thumbFile(account, item.document);
+            String source = preview != null ? "thumb" : null;
+            if (preview == null) {
+                long remaining = overallDeadline - System.currentTimeMillis();
+                int itemsLeft = registered.size() - i;
+                long slice = Math.max(1200, remaining / Math.max(1, itemsLeft));
+                long itemDeadline = Math.min(overallDeadline,
+                        System.currentTimeMillis() + slice);
+                while (preview == null && System.currentTimeMillis() < itemDeadline) {
+                    try {
+                        Thread.sleep(120);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        break;
+                    }
+                    preview = thumbFile(account, item.document);
+                }
+                if (preview != null) {
+                    source = "thumb";
+                }
+            }
+            if (preview == null) {
+                preview = strippedPreviewFile(item.document);
+                if (preview != null) {
+                    source = "stripped_thumb";
+                }
+            }
+            if (preview == null) {
+                preview = documentPreviewFile(account, item);
+                if (preview != null) {
+                    source = "first_frame";
+                }
+            }
+            if (preview != null && !isDecodableImage(preview)) {
+                preview = null;
+                source = null;
+            }
             boolean hasPreview = preview != null;
             VeloAiController.getInstance().queuePendingImage(
-                    hasPreview ? preview : placeholderPreviewFile());
+                    hasPreview ? preview : placeholderPreviewFile(),
+                    item.id + " (" + item.kind
+                            + (hasPreview ? "" : ", NO preview - gray placeholder")
+                            + ")");
             list.getJSONObject(i).put("preview", hasPreview);
+            list.getJSONObject(i).put("preview_source",
+                    hasPreview ? source : "placeholder");
         }
         return list;
+    }
+
+    /** Best non-stripped thumbnail size of a document, or null. */
+    private static TLRPC.PhotoSize usableThumb(TLRPC.Document document) {
+        if (document == null || document.thumbs == null || document.thumbs.isEmpty()) {
+            return null;
+        }
+        return FileLoader.getClosestPhotoSizeWithSize(
+                document.thumbs, 320, false, null, true);
+    }
+
+    /** Downloaded non-stripped thumbnail file of a document, or null. */
+    private static File thumbFile(int account, TLRPC.Document document) {
+        try {
+            if (document == null || document.thumbs == null) {
+                return null;
+            }
+            TLRPC.PhotoSize best = usableThumb(document);
+            if (best != null) {
+                File file = FileLoader.getInstance(account).getPathToAttach(best, true);
+                if (file != null && file.isFile() && file.length() > 0) {
+                    return file;
+                }
+            }
+            // Any other downloaded non-stripped thumb beats waiting.
+            for (TLRPC.PhotoSize thumb : document.thumbs) {
+                if (thumb == null || thumb instanceof TLRPC.TL_photoStrippedSize
+                        || thumb instanceof TLRPC.TL_photoSizeEmpty
+                        || thumb instanceof TLRPC.TL_photoPathSize) {
+                    continue;
+                }
+                File file = FileLoader.getInstance(account).getPathToAttach(thumb, true);
+                if (file != null && file.isFile() && file.length() > 0) {
+                    return file;
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
+    }
+
+    /** Decodes a stripped (inline) thumbnail directly to a JPEG file. */
+    private static File strippedPreviewFile(TLRPC.Document document) {
+        try {
+            if (document == null || document.thumbs == null) {
+                return null;
+            }
+            TLRPC.TL_photoStrippedSize stripped =
+                    FileLoader.getStrippedPhotoSize(document.thumbs);
+            if (stripped == null || stripped.bytes == null) {
+                return null;
+            }
+            Bitmap bitmap = ImageLoader.getStrippedPhotoBitmap(stripped.bytes, "b");
+            if (bitmap == null) {
+                return null;
+            }
+            return writePreviewJpeg(bitmap, "velo_ai_stripped_" + document.id + ".jpg");
+        } catch (Throwable e) {
+            return null;
+        }
+    }
+
+    /**
+     * First-frame preview from the downloaded document itself: image/GIF
+     * documents decode directly, video documents via MediaMetadataRetriever.
+     * Returns null when the document is not downloaded or not decodable
+     * (e.g. animated .tgs stickers) — caller reports preview:false.
+     */
+    private static File documentPreviewFile(int account, VeloAiMedia.Item item) {
+        try {
+            TLRPC.Document document = item.document;
+            if (document == null) {
+                return null;
+            }
+            File file = FileLoader.getInstance(account).getPathToAttach(document, true);
+            if (file == null || !file.isFile() || file.length() == 0) {
+                return null;
+            }
+            String mime = document.mime_type == null ? "" : document.mime_type;
+            if (mime.startsWith("image/") || "sticker".equals(item.kind)
+                    || "gif".equals(item.kind)) {
+                Bitmap bitmap = BitmapFactory.decodeFile(file.getAbsolutePath());
+                if (bitmap == null) {
+                    return null;
+                }
+                return writePreviewJpeg(bitmap,
+                        "velo_ai_frame_" + document.id + ".jpg");
+            }
+            if (mime.startsWith("video/") || "video".equals(item.kind)) {
+                MediaMetadataRetriever retriever = new MediaMetadataRetriever();
+                try {
+                    retriever.setDataSource(file.getAbsolutePath());
+                    Bitmap bitmap = retriever.getFrameAtTime(
+                            MediaMetadataRetriever.OPTION_CLOSEST_SYNC);
+                    if (bitmap == null) {
+                        return null;
+                    }
+                    return writePreviewJpeg(bitmap,
+                            "velo_ai_frame_" + document.id + ".jpg");
+                } finally {
+                    try {
+                        retriever.release();
+                    } catch (Throwable ignored) {
+                    }
+                }
+            }
+        } catch (Throwable e) {
+            return null;
+        }
+        return null;
+    }
+
+    /** Writes a bitmap as JPEG, transparency composited onto mid-gray. */
+    private static File writePreviewJpeg(Bitmap bitmap, String name) {
+        try {
+            Bitmap flat = Bitmap.createBitmap(bitmap.getWidth(), bitmap.getHeight(),
+                    Bitmap.Config.ARGB_8888);
+            Canvas canvas = new Canvas(flat);
+            canvas.drawColor(0xFF808080);
+            canvas.drawBitmap(bitmap, 0, 0, null);
+            File file = new File(ApplicationLoader.applicationContext.getCacheDir(),
+                    name);
+            try (FileOutputStream out = new FileOutputStream(file)) {
+                flat.compress(Bitmap.CompressFormat.JPEG, 85, out);
+            }
+            return file.isFile() && file.length() > 0 ? file : null;
+        } catch (Throwable e) {
+            return null;
+        }
+    }
+
+    /** True when the file's image bounds decode (never queue broken files). */
+    private static boolean isDecodableImage(File file) {
+        try {
+            if (file == null || !file.isFile() || file.length() == 0) {
+                return false;
+            }
+            BitmapFactory.Options bounds = new BitmapFactory.Options();
+            bounds.inJustDecodeBounds = true;
+            BitmapFactory.decodeFile(file.getAbsolutePath(), bounds);
+            return bounds.outWidth > 0 && bounds.outHeight > 0;
+        } catch (Throwable e) {
+            return false;
+        }
     }
 
     /** Gray placeholder so preview image order always matches list order. */
@@ -2335,10 +3714,7 @@ public class VeloAiTools {
 
     private static void requestThumbDownload(int account, TLRPC.Document document) {
         try {
-            if (document == null || document.thumbs == null || document.thumbs.isEmpty()) {
-                return;
-            }
-            TLRPC.PhotoSize thumb = FileLoader.getClosestPhotoSizeWithSize(document.thumbs, 320);
+            TLRPC.PhotoSize thumb = usableThumb(document);
             if (thumb == null) {
                 return;
             }
@@ -2369,7 +3745,8 @@ public class VeloAiTools {
         JSONArray list = registerDocumentsWithPreviews(account, stickers, limit);
         JSONObject data = new JSONObject();
         data.put("stickers", list);
-        data.put("note", "previews are attached as images in the same order; "
+        data.put("note", "each preview image is labelled with its media_id; "
+                + "preview:false means a gray placeholder (do not judge that item by its image); "
                 + "send one with send_sticker + media_id");
         return ok(data);
     }
@@ -2393,7 +3770,8 @@ public class VeloAiTools {
         JSONArray list = registerDocumentsWithPreviews(account, gifs, limit);
         JSONObject data = new JSONObject();
         data.put("gifs", list);
-        data.put("note", "previews are attached as images in the same order; "
+        data.put("note", "each preview image is labelled with its media_id; "
+                + "preview:false means a gray placeholder (do not judge that item by its image); "
                 + "send one with send_gif + media_id");
         return ok(data);
     }
@@ -2432,7 +3810,8 @@ public class VeloAiTools {
         JSONArray list = registerDocumentsWithPreviews(account, documents, limit);
         JSONObject data = new JSONObject();
         data.put("gifs", list);
-        data.put("note", "previews are attached as images in the same order; "
+        data.put("note", "each preview image is labelled with its media_id; "
+                + "preview:false means a gray placeholder (do not judge that item by its image); "
                 + "send one with send_gif + media_id");
         return ok(data);
     }
@@ -2445,58 +3824,88 @@ public class VeloAiTools {
         if (item == null) {
             return error("media " + mediaId + " not found; list stickers/GIFs first");
         }
-        Resolved r = resolveChatOrCurrent(account, args.optString("chat", ""));
+        Resolved base = resolveChatOrCurrent(account, args.optString("chat", ""));
         String caption = args.optString("caption", "");
-        if (r.isVeloAi()) {
+        if (base.isVeloAi()) {
             boolean done = appendItemToVeloChat(account, item, caption);
-            return done ? ok("sent", true)
-                    : error("could not put media " + item.id + " into the Velo-AI chat");
-        }
-        if (item.document instanceof TLRPC.TL_document) {
-            final TLRPC.Document document = item.document;
-            final long did = r.dialogId;
-            final AtomicReference<Throwable> failure = new AtomicReference<>();
-            boolean done = runOnUiAndWait(() -> {
-                try {
-                    SendMessagesHelper.getInstance(account).sendSticker(document, null, did,
-                            null, null, null, null, null, true, 0, 0, false, null,
-                            null, 0, 0, null);
-                } catch (Throwable t) {
-                    failure.set(t);
-                }
-            }, 20);
             if (!done) {
-                return error("send timed out");
+                return error("could not put media " + item.id + " into the Velo-AI chat");
             }
-            if (failure.get() != null) {
-                return error(failure.get().getMessage());
-            }
-        } else {
-            // Local file only: go through Saved Messages + forward.
-            int savedId = sendItemToSaved(account, item, caption);
-            if (savedId == 0) {
-                return error("could not upload media " + item.id);
-            }
-            TLRPC.TL_messages_forwardMessages req = new TLRPC.TL_messages_forwardMessages();
-            req.from_peer = new TLRPC.TL_inputPeerEmpty();
-            req.to_peer = r.inputPeer;
-            req.id.add(savedId);
-            req.random_id.add(Utilities.random.nextLong());
-            req.drop_author = true;
-            SyncResult result = sendSync(account, req, 30);
-            if (result.error != null) {
-                return error("could not send: " + result.error.text);
-            }
-            if (result.response instanceof TLRPC.Updates) {
-                MessagesController.getInstance(account)
-                        .processUpdates((TLRPC.Updates) result.response, false);
-            }
+            JSONObject data = new JSONObject();
+            data.put("sent", true);
+            data.put("media_id", item.id);
+            data.put("chat", "Velo-AI");
+            data.put("verified", true);
+            return ok(data);
         }
+        Resolved r = resolveDirectTarget(account, base, args);
+        String paidError = paidStarsConsentError(r, args);
+        if (paidError != null) {
+            return error(paidError);
+        }
+        String monoError = monoSenderRequiredError(r);
+        if (monoError != null) {
+            return error(monoError);
+        }
+        String navNote = maybeOpenVisibly(account, r);
         JSONObject data = new JSONObject();
         data.put("sent", true);
         data.put("media_id", item.id);
         data.put("kind", sticker ? "sticker" : "gif");
         data.put("chat", r.title);
+        data.put("chat_id", r.dialogId);
+        if (item.document instanceof TLRPC.TL_document) {
+            // Raw sendMedia with the existing document: server-verified.
+            TLRPC.InputMedia media = inputMediaForItem(account, item);
+            if (media == null) {
+                return error("could not build media for " + item.id);
+            }
+            SendOutcome outcome = sendMediaVerified(account, r, media,
+                    sticker ? "" : caption, args.optInt("reply_to", 0), sticker);
+            if (outcome.error != null) {
+                return error("could not send to " + r.title + ": " + outcome.error);
+            }
+            putSendVerification(data, outcome);
+        } else {
+            // Local file only: go through Saved Messages + forward, and
+            // count what actually landed.
+            int savedId = sendItemToSaved(account, item, caption);
+            if (savedId == 0) {
+                return error("could not upload media " + item.id);
+            }
+            TLRPC.TL_messages_forwardMessages req =
+                    new TLRPC.TL_messages_forwardMessages();
+            req.from_peer = new TLRPC.TL_inputPeerEmpty();
+            req.to_peer = r.inputPeer;
+            req.id.add(savedId);
+            req.random_id.add(Utilities.random.nextLong());
+            req.drop_author = true;
+            TLRPC.InputReplyTo reply = replyInputFor(account, r, 0);
+            if (reply != null) {
+                req.reply_to = reply;
+            }
+            if (r.paidStars > 0) {
+                req.flags |= 2097152; // allow_paid_stars present (FLAG_21)
+                req.allow_paid_stars = r.paidStars;
+            }
+            SyncResult result = sendSync(account, req, 30);
+            if (result.error != null) {
+                return error("could not send: " + result.error.text);
+            }
+            ArrayList<Integer> landed = new ArrayList<>();
+            if (result.response instanceof TLRPC.Updates) {
+                TLRPC.Updates updates = (TLRPC.Updates) result.response;
+                landed = newMessageIdsFromUpdates(updates);
+                processUpdatesAsync(account, updates);
+            }
+            if (landed.isEmpty()) {
+                return error("media reached Saved Messages but nothing landed in "
+                        + r.title);
+            }
+            data.put("message_id", landed.get(0));
+            data.put("verified", true);
+        }
+        putNavNote(data, navNote);
         return ok(data);
     }
 
@@ -2513,6 +3922,7 @@ public class VeloAiTools {
         if (messageId == 0) {
             return error("message_id is missing");
         }
+        String navNote = maybeOpenVisibly(account, r);
         String emoji = args.optString("emoji", "").trim();
         TLRPC.TL_messages_sendReaction req = new TLRPC.TL_messages_sendReaction();
         req.peer = r.inputPeer;
@@ -2536,6 +3946,8 @@ public class VeloAiTools {
         data.put("chat", r.title);
         data.put("message_id", messageId);
         data.put("emoji", emoji);
+        data.put("verified", true);
+        putNavNote(data, navNote);
         return ok(data);
     }
 
@@ -2548,6 +3960,7 @@ public class VeloAiTools {
         if (messageId == 0) {
             return error("message_id is missing");
         }
+        String navNote = maybeOpenVisibly(account, r);
         ArrayList<Integer> ids = new ArrayList<>();
         ids.add(messageId);
         ArrayList<TLRPC.Message> fetched = fetchMessages(account, r, ids);
@@ -2574,7 +3987,7 @@ public class VeloAiTools {
                     if (!match) {
                         continue;
                     }
-                    return pressInlineButton(account, r, messageId, button);
+                    return pressInlineButton(account, r, messageId, button, navNote);
                 }
             }
             return error("button not found; read the message to see its buttons");
@@ -2598,7 +4011,11 @@ public class VeloAiTools {
                     sendArgs.put("text", button.text);
                     String sent = sendMessage(sendArgs, account);
                     JSONObject data = new JSONObject(sent);
-                    data.put("pressed", button.text);
+                    if (data.optBoolean("ok", false)) {
+                        data.put("pressed", true);
+                        data.put("button", button.text);
+                        data.put("type", "reply_keyboard");
+                    }
                     return data.toString();
                 }
             }
@@ -2608,36 +4025,44 @@ public class VeloAiTools {
     }
 
     private static String pressInlineButton(int account, Resolved r, int messageId,
-                                            TL_keyboard.KeyboardInlineButton button)
+                                            TL_keyboard.KeyboardInlineButton button,
+                                            String navNote)
             throws Exception {
         String text = button.text == null ? "" : button.text;
         TL_keyboard.TL_inlineButtonTypeUrl url = TLKeyboardHelper.getType(
                 button, TL_keyboard.TL_inlineButtonTypeUrl.class);
         if (url != null) {
             JSONObject data = new JSONObject();
-            data.put("pressed", text);
+            data.put("pressed", false);
+            data.put("button", text);
             data.put("type", "url");
             data.put("url", url.url == null ? "" : url.url);
             data.put("note", "URL button: link returned, not opened");
+            putNavNote(data, navNote);
             return ok(data);
         }
         TL_keyboard.TL_inlineButtonTypeWebView webView = TLKeyboardHelper.getType(
                 button, TL_keyboard.TL_inlineButtonTypeWebView.class);
         if (webView != null) {
             JSONObject data = new JSONObject();
-            data.put("pressed", text);
+            data.put("pressed", false);
+            data.put("button", text);
             data.put("type", "webview");
             data.put("url", webView.url == null ? "" : webView.url);
             data.put("note", "web-app button: link returned, not opened");
+            putNavNote(data, navNote);
             return ok(data);
         }
         TL_keyboard.TL_inlineButtonTypeSwitchInline switchInline = TLKeyboardHelper.getType(
                 button, TL_keyboard.TL_inlineButtonTypeSwitchInline.class);
         if (switchInline != null) {
             JSONObject data = new JSONObject();
-            data.put("pressed", text);
+            data.put("pressed", false);
+            data.put("button", text);
             data.put("type", "switch_inline");
             data.put("query", switchInline.query == null ? "" : switchInline.query);
+            data.put("note", "switch-inline button: not pressed; query returned");
+            putNavNote(data, navNote);
             return ok(data);
         }
         TL_keyboard.TL_inlineButtonTypeCallback callback = TLKeyboardHelper.getType(
@@ -2650,6 +4075,13 @@ public class VeloAiTools {
         if (callback != null && callback.requires_password) {
             return error("button \"" + text + "\" needs the 2FA password; the user must press it");
         }
+        // Snapshot before pressing so the result can say what changed.
+        ArrayList<Integer> ids = new ArrayList<>();
+        ids.add(messageId);
+        ArrayList<TLRPC.Message> beforeList = fetchMessages(account, r, ids);
+        String beforeText = beforeList.isEmpty() ? "" : messageText(beforeList.get(0));
+        String beforeButtons = beforeList.isEmpty() || buttonsJson(beforeList.get(0)) == null
+                ? "" : buttonsJson(beforeList.get(0)).toString();
         TLRPC.TL_messages_getBotCallbackAnswer req =
                 new TLRPC.TL_messages_getBotCallbackAnswer();
         req.peer = r.inputPeer;
@@ -2664,8 +4096,10 @@ public class VeloAiTools {
             return error("button press failed: " + result.error.text);
         }
         JSONObject data = new JSONObject();
-        data.put("pressed", text);
+        data.put("pressed", true);
+        data.put("button", text);
         data.put("chat", r.title);
+        data.put("verified", true);
         if (result.response instanceof TLRPC.TL_messages_botCallbackAnswer) {
             TLRPC.TL_messages_botCallbackAnswer answer =
                     (TLRPC.TL_messages_botCallbackAnswer) result.response;
@@ -2677,8 +4111,60 @@ public class VeloAiTools {
                 data.put("url", answer.url);
             }
         }
-        data.put("note", "the bot may now edit its message or send a new one; "
-                + "read_messages to see the result");
+        // Read back: bots usually edit the message or send a new one.
+        try {
+            Thread.sleep(1200);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+        ArrayList<TLRPC.Message> afterList = fetchMessages(account, r, ids);
+        if (!afterList.isEmpty()) {
+            TLRPC.Message after = afterList.get(0);
+            String afterButtons = buttonsJson(after) == null
+                    ? "" : buttonsJson(after).toString();
+            boolean changed = !beforeText.equals(messageText(after))
+                    || !beforeButtons.equals(afterButtons);
+            data.put("message_changed", changed);
+            if (changed) {
+                data.put("edited_message", messageJson(after, null, null));
+            }
+        }
+        TLRPC.TL_messages_getHistory history = new TLRPC.TL_messages_getHistory();
+        history.peer = r.inputPeer;
+        history.limit = 5;
+        SyncResult historyResult = sendSync(account, history, 25);
+        if (historyResult.response instanceof TLRPC.messages_Messages) {
+            TLRPC.messages_Messages messages =
+                    (TLRPC.messages_Messages) historyResult.response;
+            MessagesController.getInstance(account).putUsers(messages.users, false);
+            MessagesController.getInstance(account).putChats(messages.chats, false);
+            JSONArray newMessages = new JSONArray();
+            for (TLRPC.Message m : messages.messages) {
+                if (m.id > messageId) {
+                    JSONObject o = new JSONObject();
+                    o.put("id", m.id);
+                    String snippet = messageText(m);
+                    o.put("text", snippet.length() > 300
+                            ? snippet.substring(0, 300) : snippet);
+                    JSONObject media = mediaJson(m);
+                    if (media != null) {
+                        o.put("media", media);
+                    }
+                    JSONArray buttons = buttonsJson(m);
+                    if (buttons != null) {
+                        o.put("buttons", buttons);
+                    }
+                    newMessages.put(o);
+                }
+            }
+            if (newMessages.length() > 0) {
+                data.put("new_messages", newMessages);
+            }
+        }
+        if (!data.has("edited_message") && !data.has("new_messages")) {
+            data.put("note", "no visible change yet; read_messages to check again");
+        }
+        putNavNote(data, navNote);
         return ok(data);
     }
 
@@ -2687,21 +4173,33 @@ public class VeloAiTools {
         String hash = inviteHash(chat);
         SyncResult result;
         String joinedTitle = "";
+        long joinedDialogId = 0;
+        Resolved target = null;
         if (hash != null) {
             TLRPC.TL_messages_importChatInvite req = new TLRPC.TL_messages_importChatInvite();
             req.hash = hash;
             result = sendSync(account, req, 30);
         } else {
-            Resolved r = resolveChat(account, chat);
-            if (r.chat == null) {
+            target = resolveChat(account, chat);
+            if (target.chat == null) {
                 return error("@" + chat.replace("@", "") + " is not a channel or group");
             }
-            joinedTitle = r.title;
-            if (!ChatObject.isChannel(r.chat)) {
+            joinedTitle = target.title;
+            joinedDialogId = target.dialogId;
+            if (!ChatObject.isChannel(target.chat)) {
                 return error("basic groups cannot be joined by username; an invite link is needed");
             }
+            if (!ChatObject.isNotInChat(target.chat)) {
+                JSONObject data = new JSONObject();
+                data.put("joined", true);
+                data.put("already_member", true);
+                data.put("chat", joinedTitle);
+                data.put("chat_id", joinedDialogId);
+                data.put("verified", true);
+                return ok(data);
+            }
             TLRPC.TL_channels_joinChannel req = new TLRPC.TL_channels_joinChannel();
-            req.channel = MessagesController.getInputChannel(r.chat);
+            req.channel = MessagesController.getInputChannel(target.chat);
             result = sendSync(account, req, 30);
         }
         if (result.error != null) {
@@ -2711,6 +4209,11 @@ public class VeloAiTools {
                 data.put("joined", true);
                 data.put("already_member", true);
                 data.put("chat", joinedTitle);
+                if (joinedDialogId != 0) {
+                    data.put("chat_id", joinedDialogId);
+                }
+                data.put("verified", true);
+                data.put("note", "server says the user is already a participant");
                 return ok(data);
             }
             if (text.contains("INVITE_REQUEST_SENT")) {
@@ -2724,25 +4227,59 @@ public class VeloAiTools {
             return error("could not join: " + text);
         }
         JSONObject data = new JSONObject();
+        TLRPC.Updates updates = null;
         if (result.response instanceof TLRPC.TL_chatInviteJoinResultOk) {
-            TLRPC.Updates updates =
-                    ((TLRPC.TL_chatInviteJoinResultOk) result.response).updates;
-            if (updates != null) {
-                processUpdatesAsync(account, updates);
-                if (joinedTitle.isEmpty() && updates.chats != null
-                        && !updates.chats.isEmpty()) {
-                    joinedTitle = updates.chats.get(0).title;
-                    data.put("chat_id", -updates.chats.get(0).id);
-                }
-            }
-            data.put("joined", true);
+            updates = ((TLRPC.TL_chatInviteJoinResultOk) result.response).updates;
+        } else if (result.response instanceof TLRPC.Updates) {
+            updates = (TLRPC.Updates) result.response;
         } else if (result.response instanceof TLRPC.TL_chatInviteJoinResultWebView) {
             data.put("joined", false);
+            data.put("chat", joinedTitle);
             data.put("note", "this chat has a guard bot check; the user must open it and pass the check");
-        } else {
-            data.put("joined", true);
+            return ok(data);
         }
+        boolean verified = false;
+        if (updates != null) {
+            // Process public-channel joins too, and verify membership from
+            // the chat object the server returned (left=false).
+            if (updates.users != null) {
+                MessagesController.getInstance(account).putUsers(updates.users, false);
+            }
+            if (updates.chats != null) {
+                MessagesController.getInstance(account).putChats(updates.chats, false);
+                for (TLRPC.Chat c : updates.chats) {
+                    if (joinedDialogId == 0 || c.id == -joinedDialogId) {
+                        joinedDialogId = -c.id;
+                        if (joinedTitle.isEmpty() && c.title != null) {
+                            joinedTitle = c.title;
+                        }
+                        if (!c.left && !c.kicked) {
+                            verified = true;
+                        }
+                    }
+                }
+            }
+            processUpdatesAsync(account, updates);
+        }
+        if (!verified && joinedDialogId != 0) {
+            TLRPC.Chat cached = MessagesController.getInstance(account)
+                    .getChat(-joinedDialogId);
+            verified = cached != null && !ChatObject.isNotInChat(cached);
+        }
+        data.put("joined", true);
         data.put("chat", joinedTitle);
+        if (joinedDialogId != 0) {
+            data.put("chat_id", joinedDialogId);
+            Resolved joined = new Resolved();
+            joined.dialogId = joinedDialogId;
+            joined.title = joinedTitle;
+            putNavNote(data, maybeOpenVisibly(account, joined));
+        }
+        data.put("verified", verified);
+        if (!verified) {
+            data.put("note", "server accepted the join but membership was not "
+                    + "confirmed in the response");
+        }
         return ok(data);
     }
 
@@ -2788,26 +4325,31 @@ public class VeloAiTools {
     // Tools: screenshot / edit / delete / leave
     // ------------------------------------------------------------------
 
-    private static File captureScreenBlocking() {
-        File pending = VeloAiController.getInstance().takePendingScreenshot();
-        if (pending != null && pending.isFile()) {
-            return pending;
+    /**
+     * Fresh screenshot only (velo24): a stale shot is never returned
+     * after navigation. With a chat argument the chat is
+     * opened first (captureAfterNavigation); otherwise the current screen
+     * is captured fresh (captureFreshScreenshot).
+     */
+    private static File captureFreshForChat(int account, String chatArg)
+            throws Exception {
+        if (chatArg != null && !chatArg.trim().isEmpty()) {
+            Resolved r = resolveChatOrCurrent(account, chatArg);
+            return VeloAiDialog.captureAfterNavigation(account, r.dialogId);
         }
-        final AtomicReference<File> captured = new AtomicReference<>();
-        boolean done = runOnUiAndWait(
-                () -> captured.set(VeloAiController.captureCurrentScreen()), 20);
-        return done ? captured.get() : null;
+        return VeloAiController.getInstance().captureFreshScreenshot();
     }
 
     private static String viewScreenshot(JSONObject args, int account) throws Exception {
-        File shot = captureScreenBlocking();
+        File shot = captureFreshForChat(account, args.optString("chat", ""));
         if (shot == null || !shot.isFile()) {
-            return error("could not capture the screen (protected screen, or app window not open)");
+            return error("could not capture the screen (protected screen, "
+                    + "navigation failed, or app window not open)");
         }
-        VeloAiController.getInstance().queuePendingImage(shot);
+        VeloAiController.getInstance().queuePendingImage(shot, "screenshot");
         JSONObject data = new JSONObject();
         data.put("screenshot", true);
-        data.put("note", "the screenshot image is attached below; look at it");
+        data.put("note", "the fresh screenshot image is attached below; look at it");
         if (args.has("send_to") && !args.optString("send_to", "").isEmpty()) {
             Resolved r = resolveChatOrCurrent(account, args.optString("send_to", ""));
             String sent = sendPhotoFile(account, r, shot, "");
@@ -2819,13 +4361,15 @@ public class VeloAiTools {
 
     private static String takeScreenshot(JSONObject args, int account) throws Exception {
         Resolved r = resolveChatOrCurrent(account, args.optString("chat", ""));
-        File shot = captureScreenBlocking();
+        File shot = captureFreshForChat(account, args.optString("open_chat", ""));
         if (shot == null || !shot.isFile()) {
-            return error("could not capture the screen (protected screen, or app window not open)");
+            return error("could not capture the screen (protected screen, "
+                    + "navigation failed, or app window not open)");
         }
         return sendPhotoFile(account, r, shot, args.optString("caption", ""));
     }
 
+    /** Sends a local photo file, server-verified for real chats. */
     private static String sendPhotoFile(int account, Resolved r, File file,
                                         String caption) throws Exception {
         if (r.isVeloAi()) {
@@ -2836,29 +4380,28 @@ public class VeloAiTools {
             JSONObject data = new JSONObject();
             data.put("sent", true);
             data.put("chat", "Velo-AI");
+            data.put("verified", true);
             return ok(data);
         }
-        final String finalPath = file.getAbsolutePath();
-        final long did = r.dialogId;
-        final AtomicReference<Throwable> failure = new AtomicReference<>();
-        boolean done = runOnUiAndWait(() -> {
-            try {
-                SendMessagesHelper.prepareSendingPhoto(AccountInstance.getInstance(account),
-                        finalPath, null, did, null, null, null,
-                        caption == null ? "" : caption, null, null, null, 0, null, true, 0);
-            } catch (Throwable t) {
-                failure.set(t);
-            }
-        }, 20);
-        if (!done) {
-            return error("send timed out");
+        String navNote = maybeOpenVisibly(account, r);
+        TLRPC.InputFile uploaded = uploadFileSync(account, file.getAbsolutePath());
+        if (uploaded == null) {
+            return error(uploadFailedError("screenshot upload failed"));
         }
-        if (failure.get() != null) {
-            return error(failure.get().getMessage());
+        TLRPC.TL_inputMediaUploadedPhoto media =
+                new TLRPC.TL_inputMediaUploadedPhoto();
+        media.file = uploaded;
+        SendOutcome outcome = sendMediaVerified(account, r, media, caption, 0, false);
+        if (outcome.error != null) {
+            return error("could not send screenshot to " + r.title + ": "
+                    + outcome.error);
         }
         JSONObject data = new JSONObject();
         data.put("sent", true);
         data.put("chat", r.title);
+        data.put("chat_id", r.dialogId);
+        putSendVerification(data, outcome);
+        putNavNote(data, navNote);
         return ok(data);
     }
 
@@ -2875,6 +4418,7 @@ public class VeloAiTools {
         if (text.trim().isEmpty()) {
             return error("text is empty");
         }
+        String navNote = maybeOpenVisibly(account, r);
         ParsedText parsed = parseEntities(account, text);
         TLRPC.TL_messages_editMessage req = new TLRPC.TL_messages_editMessage();
         req.peer = r.inputPeer;
@@ -2896,6 +4440,8 @@ public class VeloAiTools {
         data.put("edited", true);
         data.put("chat", r.title);
         data.put("message_id", messageId);
+        data.put("verified", true);
+        putNavNote(data, navNote);
         return ok(data);
     }
 
@@ -2909,30 +4455,44 @@ public class VeloAiTools {
             return error("message_ids is empty");
         }
         boolean revoke = args.optBoolean("revoke", true);
+        String navNote = maybeOpenVisibly(account, r);
+        // Raw delete request so acceptance is server-verified, then the
+        // local cache is cleaned the same way the UI does it.
+        TLObject req;
+        if (r.isChannel()) {
+            TLRPC.TL_channels_deleteMessages delete =
+                    new TLRPC.TL_channels_deleteMessages();
+            delete.channel = MessagesController.getInputChannel(r.chat);
+            delete.id.addAll(list);
+            req = delete;
+        } else {
+            TLRPC.TL_messages_deleteMessages delete =
+                    new TLRPC.TL_messages_deleteMessages();
+            delete.revoke = revoke;
+            delete.id.addAll(list);
+            req = delete;
+        }
+        SyncResult result = sendSync(account, req, 25);
+        if (result.error != null) {
+            return error("could not delete: " + result.error.text);
+        }
         final long did = r.dialogId;
         final ArrayList<Integer> finalList = list;
-        final AtomicReference<Throwable> failure = new AtomicReference<>();
-        boolean done = runOnUiAndWait(() -> {
-            try {
-                // Same call ChatActivity itself makes when the user deletes.
-                // revoke=true: for everyone; revoke=false: only for the user
-                // (channels/supergroups always delete for everyone).
+        boolean localDone = runOnUiAndWait(() ->
                 MessagesController.getInstance(account).deleteMessages(
-                        finalList, null, null, did, 0, revoke, ChatActivity.MODE_DEFAULT);
-            } catch (Throwable t) {
-                failure.set(t);
-            }
-        }, 20);
-        if (!done) {
-            return error("delete timed out");
-        }
-        if (failure.get() != null) {
-            return error(failure.get().getMessage());
-        }
+                        finalList, null, null, did, 0, revoke,
+                        ChatActivity.MODE_DEFAULT, true), 20);
         JSONObject data = new JSONObject();
         data.put("deleted", list.size());
         data.put("chat", r.title);
         data.put("for_everyone", revoke || r.isChannel());
+        data.put("verified", localDone);
+        if (!localDone) {
+            data.put("note", "server accepted the deletion but local cleanup "
+                    + "did not complete; the messages may still show until "
+                    + "the chat refreshes");
+        }
+        putNavNote(data, navNote);
         return ok(data);
     }
 
@@ -2942,6 +4502,7 @@ public class VeloAiTools {
             return error("cannot delete the Velo-AI chat itself");
         }
         boolean revoke = args.optBoolean("revoke", false);
+        String navNote = maybeOpenVisibly(account, r);
         final long did = r.dialogId;
         final AtomicReference<Throwable> failure = new AtomicReference<>();
         boolean done = runOnUiAndWait(() -> {
@@ -2961,6 +4522,10 @@ public class VeloAiTools {
         data.put("deleted", true);
         data.put("chat", r.title);
         data.put("for_everyone", revoke);
+        // deleteDialog dispatches locally and syncs async: honest flag.
+        data.put("verified", false);
+        data.put("note", "history deletion dispatched; server sync is asynchronous");
+        putNavNote(data, navNote);
         return ok(data);
     }
 
@@ -2978,28 +4543,53 @@ public class VeloAiTools {
         if (self == null) {
             return error("own user is not loaded");
         }
-        final long chatId = -r.dialogId;
-        final TLRPC.User finalSelf = self;
-        final AtomicReference<Throwable> failure = new AtomicReference<>();
-        boolean done = runOnUiAndWait(() -> {
-            try {
-                // Handles both sides: leaveChannel for channels, deleteChatUser
-                // for groups — same call ProfileActivity makes to leave.
-                MessagesController.getInstance(account)
-                        .deleteParticipantFromChat(chatId, finalSelf);
-            } catch (Throwable t) {
-                failure.set(t);
-            }
-        }, 20);
-        if (!done) {
-            return error("leave timed out");
+        // Raw leave request so acceptance is server-verified.
+        TLObject req;
+        if (ChatObject.isChannel(r.chat)) {
+            TLRPC.TL_channels_leaveChannel leave =
+                    new TLRPC.TL_channels_leaveChannel();
+            leave.channel = MessagesController.getInputChannel(r.chat);
+            req = leave;
+        } else {
+            TLRPC.TL_messages_deleteChatUser leave =
+                    new TLRPC.TL_messages_deleteChatUser();
+            leave.chat_id = r.chat.id;
+            leave.user_id = MessagesController.getInstance(account).getInputUser(self);
+            req = leave;
         }
-        if (failure.get() != null) {
-            return error(failure.get().getMessage());
+        SyncResult result = sendSync(account, req, 30);
+        if (result.error != null) {
+            return error("could not leave: " + result.error.text);
+        }
+        boolean verified = false;
+        if (result.response instanceof TLRPC.Updates) {
+            TLRPC.Updates updates = (TLRPC.Updates) result.response;
+            if (updates.chats != null) {
+                MessagesController.getInstance(account).putChats(updates.chats, false);
+                for (TLRPC.Chat c : updates.chats) {
+                    if (c.id == r.chat.id && (c.left || c.kicked)) {
+                        verified = true;
+                    }
+                }
+            }
+            if (updates.users != null) {
+                MessagesController.getInstance(account).putUsers(updates.users, false);
+            }
+            processUpdatesAsync(account, updates);
+        }
+        if (!verified) {
+            TLRPC.Chat cached = MessagesController.getInstance(account)
+                    .getChat(r.chat.id);
+            verified = cached != null && ChatObject.isNotInChat(cached);
         }
         JSONObject data = new JSONObject();
         data.put("left", true);
         data.put("chat", r.title);
+        data.put("verified", verified);
+        if (!verified) {
+            data.put("note", "server accepted leaving but membership change was "
+                    + "not confirmed in the response");
+        }
         return ok(data);
     }
 }
