@@ -3639,7 +3639,7 @@ public class VeloAiTools {
                 MediaMetadataRetriever retriever = new MediaMetadataRetriever();
                 try {
                     retriever.setDataSource(file.getAbsolutePath());
-                    Bitmap bitmap = retriever.getFrameAtTime(
+                    Bitmap bitmap = retriever.getFrameAtTime(0,
                             MediaMetadataRetriever.OPTION_CLOSEST_SYNC);
                     if (bitmap == null) {
                         return null;
