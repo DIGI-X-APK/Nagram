@@ -380,7 +380,12 @@ public class VeloAiController {
             }
             Bitmap bitmap = Bitmap.createBitmap(
                     view.getWidth(), view.getHeight(), Bitmap.Config.ARGB_8888);
-            view.draw(new Canvas(bitmap));
+            Canvas canvas = new Canvas(bitmap);
+            // velo25: draw dialog/popup windows too, not only the main
+            // window, so menus and sheets are visible in screenshots.
+            if (!VeloAiUi.drawAllRoots(canvas)) {
+                view.draw(canvas);
+            }
             File file = new File(ApplicationLoader.applicationContext.getCacheDir(),
                     "velo_ai_shot_" + System.currentTimeMillis() + ".png");
             try (FileOutputStream out = new FileOutputStream(file)) {

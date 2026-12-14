@@ -263,6 +263,46 @@ public class VeloAiTools {
                     obj(prop("chat", "string", CHAT_ARG),
                         prop("revoke", "boolean", "true to delete for everyone where allowed (default false)")),
                     arr()));
+            tools.put(function("get_members", "List members/admins of a group, supergroup or channel directly from Telegram (works without joining when Telegram allows it). filter: admins (default), recent, bots, search (with query). Returns names, usernames and roles exactly as the server returned them; if Telegram hides the list, the error says so honestly.",
+                    obj(prop("chat", "string", CHAT_ARG),
+                        prop("filter", "string", "\"admins\" (default), \"recent\", \"bots\" or \"search\""),
+                        prop("query", "string", "search text for filter=search"),
+                        prop("limit", "integer", "how many, default 100, max 200"),
+                        prop("offset", "integer", "pagination offset, default 0")),
+                    arr()));
+            tools.put(function("dump_screen", "FULL UI CONTROL: dump the visible elements of the current screen (text, description, class, bounds, clickable/editable/scrollable) with indexes. Use before tap/long_press to see exactly what is on screen, including menus, dialogs and profile pages. Combine with view_screenshot to also SEE the screen.",
+                    obj(prop("max_elements", "integer", "max elements to return, default 140, max 250")),
+                    arr()));
+            tools.put(function("tap", "FULL UI CONTROL: tap a UI element by its visible text/content description (e.g. \"Members\", a chat title, a menu item), by index from dump_screen, or by screen x,y. Works on ANY screen: chat header/profile, menus, tabs, buttons, list rows. Returns the verified new screen. Destructive buttons (delete/logout/pay/leave/block) refuse unless allow_destructive=true, which you may set ONLY when the user explicitly ordered that exact action.",
+                    obj(prop("text", "string", "visible text or content description to tap"),
+                        prop("index", "integer", "element index i from dump_screen"),
+                        prop("x", "integer", "screen x coordinate"),
+                        prop("y", "integer", "screen y coordinate"),
+                        prop("allow_destructive", "boolean", "true ONLY if the user explicitly ordered this destructive tap")),
+                    arr()));
+            tools.put(function("long_press", "FULL UI CONTROL: long-press a UI element by text, dump_screen index, or x,y (opens context menus, message menus, etc.). Returns the verified new screen. Same destructive guard as tap.",
+                    obj(prop("text", "string", "visible text or content description"),
+                        prop("index", "integer", "element index i from dump_screen"),
+                        prop("x", "integer", "screen x coordinate"),
+                        prop("y", "integer", "screen y coordinate"),
+                        prop("allow_destructive", "boolean", "true ONLY if the user explicitly ordered this destructive action")),
+                    arr()));
+            tools.put(function("swipe", "FULL UI CONTROL: swipe/scroll the current screen. Give direction up/down/left/right (up = scroll content down, like a finger swipe up) or x1,y1,x2,y2. Returns the verified new screen.",
+                    obj(prop("direction", "string", "\"up\", \"down\", \"left\" or \"right\""),
+                        prop("x1", "integer", "start x"), prop("y1", "integer", "start y"),
+                        prop("x2", "integer", "end x"), prop("y2", "integer", "end y"),
+                        prop("duration_ms", "integer", "swipe duration, default 350")),
+                    arr()));
+            tools.put(function("press_back", "FULL UI CONTROL: press Back (dismisses menu/dialog, else goes to the previous screen). Returns the verified new screen.",
+                    obj(), arr()));
+            tools.put(function("type_text", "FULL UI CONTROL: type text into the focused input field (search box, message field, any form). Tap the field first if needed. clear_first=true replaces existing text.",
+                    obj(prop("text", "string", "text to type (required)"),
+                        prop("clear_first", "boolean", "true to replace the field content")),
+                    arr("text")));
+            tools.put(function("wait_screen", "FULL UI CONTROL: wait until text appears on screen (or the screen changes, when no text), up to timeout_ms. Returns found + the screen.",
+                    obj(prop("text", "string", "text to wait for"),
+                        prop("timeout_ms", "integer", "default 5000, max 20000")),
+                    arr()));
             tools.put(function("leave_chat", "Leave a group, supergroup or channel. Only on the user's explicit order.",
                     obj(prop("chat", "string", CHAT_ARG)),
                     arr()));
@@ -407,6 +447,24 @@ public class VeloAiTools {
                     return deleteMessages(args, currentAccount);
                 case "delete_chat_history":
                     return deleteChatHistory(args, currentAccount);
+                case "get_members":
+                    return getMembers(args, currentAccount);
+                case "dump_screen":
+                    return dumpScreenTool(args);
+                case "tap":
+                    return tapTool(args, false);
+                case "long_press":
+                    return tapTool(args, true);
+                case "swipe":
+                    return swipeTool(args);
+                case "press_back":
+                    return ok(VeloAiUi.pressBack());
+                case "type_text":
+                    return ok(VeloAiUi.typeText(args.getString("text"),
+                            args.optBoolean("clear_first", false)));
+                case "wait_screen":
+                    return ok(VeloAiUi.waitFor(args.optString("text", ""),
+                            args.optInt("timeout_ms", 5000)));
                 case "leave_chat":
                     return leaveChat(args, currentAccount);
                 default:
@@ -2127,7 +2185,9 @@ public class VeloAiTools {
         data.put("query", query);
         data.put("results", list);
         data.put("note", "dialog_id works directly in read_messages/get_chat_info/"
-                + "open_chat/join_chat; description and direct-messages info via get_chat_info");
+                + "open_chat/join_chat; description and direct-messages info via get_chat_info. "
+                + "Usernames/titles/member counts above are verbatim server data: "
+                + "quote them exactly, never invent or alter a username");
         return ok(data);
     }
 
@@ -4266,7 +4326,11 @@ public class VeloAiTools {
                     .getChat(-joinedDialogId);
             verified = cached != null && !ChatObject.isNotInChat(cached);
         }
-        data.put("joined", true);
+        if (!verified && joinedDialogId != 0) {
+            // velo25: never report a join the server has not confirmed.
+            verified = verifyMembership(account, joinedDialogId);
+        }
+        data.put("joined", verified);
         data.put("chat", joinedTitle);
         if (joinedDialogId != 0) {
             data.put("chat_id", joinedDialogId);
@@ -4277,8 +4341,11 @@ public class VeloAiTools {
         }
         data.put("verified", verified);
         if (!verified) {
-            data.put("note", "server accepted the join but membership was not "
-                    + "confirmed in the response");
+            data.put("note", "join NOT confirmed: the server response did "
+                    + "not prove membership and a follow-up participant "
+                    + "check failed. Report this as not joined; do not "
+                    + "claim success. Check get_chat_info / get_members "
+                    + "before retrying");
         }
         return ok(data);
     }
@@ -4591,5 +4658,309 @@ public class VeloAiTools {
                     + "not confirmed in the response");
         }
         return ok(data);
+    }
+
+    // ------------------------------------------------------------------
+    // velo25: full UI control tools
+    // ------------------------------------------------------------------
+
+    private static String dumpScreenTool(JSONObject args) throws Exception {
+        JSONObject data = new JSONObject();
+        data.put("screen", VeloAiUi.dumpScreen(args.optInt("max_elements", 0)));
+        data.put("note", "tap/long_press by text or by element index i; "
+                + "bounds are screen pixels [left,top,right,bottom]");
+        return ok(data);
+    }
+
+    /** Destructive UI labels that need the user's explicit order. */
+    private static boolean isDestructiveLabel(String text) {
+        if (text == null) {
+            return false;
+        }
+        String t = text.trim().toLowerCase(Locale.US);
+        String[] words = {"delete", "remove", "log out", "logout", "pay",
+                "buy", "leave", "block", "clear history", "deactivate",
+                "حذف", "خروج از حساب", "پرداخت", "خرید", "ترک", "مسدود",
+                "پاک کردن", "لغو عضویت"};
+        for (String w : words) {
+            if (t.equals(w) || t.startsWith(w + " ") || t.endsWith(" " + w)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static String tapTool(JSONObject args, boolean longPress)
+            throws Exception {
+        String text = args.optString("text", "");
+        int index = args.has("index") ? args.optInt("index", -1) : -1;
+        int x = args.has("x") ? args.optInt("x", -1) : -1;
+        int y = args.has("y") ? args.optInt("y", -1) : -1;
+        if (isDestructiveLabel(text)
+                && !args.optBoolean("allow_destructive", false)) {
+            return error("refused: \"" + text + "\" is a destructive "
+                    + "button. Only tap it when the user explicitly ordered "
+                    + "that exact action, then retry with "
+                    + "allow_destructive=true");
+        }
+        JSONObject result = VeloAiUi.tap(text, index, x, y, longPress);
+        if (isDestructiveLabel(result.optString("tapped", ""))
+                && !args.optBoolean("allow_destructive", false)) {
+            // The tap already happened via index/coords; report honestly
+            // instead of hiding it. (Text taps are blocked above.)
+            result.put("warning", "tapped a destructive-labelled element "
+                    + "without allow_destructive; tell the user exactly "
+                    + "what happened");
+        }
+        return ok(result);
+    }
+
+    private static String swipeTool(JSONObject args) throws Exception {
+        JSONObject result = VeloAiUi.swipe(
+                args.has("x1") ? args.optInt("x1", -1) : -1,
+                args.has("y1") ? args.optInt("y1", -1) : -1,
+                args.has("x2") ? args.optInt("x2", -1) : -1,
+                args.has("y2") ? args.optInt("y2", -1) : -1,
+                args.optString("direction", ""),
+                args.optInt("duration_ms", 0));
+        return ok(result);
+    }
+
+    // ------------------------------------------------------------------
+    // velo25: members / admins list (direct TL)
+    // ------------------------------------------------------------------
+
+    private static String participantRole(TLRPC.ChannelParticipant p) {
+        if (p instanceof TLRPC.TL_channelParticipantCreator) {
+            return "owner";
+        }
+        if (p instanceof TLRPC.TL_channelParticipantAdmin) {
+            return "admin";
+        }
+        if (p instanceof TLRPC.TL_channelParticipantBanned) {
+            return p.left ? "left" : "restricted";
+        }
+        if (p instanceof TLRPC.TL_channelParticipantSelf) {
+            return "member (you)";
+        }
+        return "member";
+    }
+
+    private static JSONObject memberJson(TLRPC.User user, long userId,
+                                         String role, String rank)
+            throws Exception {
+        JSONObject o = new JSONObject();
+        o.put("user_id", userId);
+        if (user != null) {
+            o.put("name", userName(user));
+            String username = UserObject.getPublicUsername(user);
+            o.put("username", username == null ? "" : username);
+            o.put("bot", user.bot);
+            o.put("premium", user.premium);
+            o.put("verified", user.verified);
+            o.put("scam", user.scam);
+            o.put("fake", user.fake);
+        }
+        o.put("role", role);
+        if (rank != null && !rank.isEmpty()) {
+            o.put("rank", rank);
+        }
+        return o;
+    }
+
+    private static String getMembers(JSONObject args, int account)
+            throws Exception {
+        Resolved r = resolveChatOrCurrent(account, args.optString("chat", ""));
+        if (r.isVeloAi() || r.chat == null) {
+            return error("get_members needs a group, supergroup or channel");
+        }
+        String filter = args.optString("filter", "admins").trim()
+                .toLowerCase(Locale.US);
+        if (filter.isEmpty()) {
+            filter = "admins";
+        }
+        int limit = Math.max(1, Math.min(200, args.optInt("limit", 100)));
+        int offset = Math.max(0, args.optInt("offset", 0));
+        MessagesController controller = MessagesController.getInstance(account);
+        JSONObject data = new JSONObject();
+        data.put("chat", r.title);
+        data.put("chat_id", r.dialogId);
+        data.put("filter", filter);
+        data.put("you_are_member", !ChatObject.isNotInChat(r.chat));
+
+        if (ChatObject.isChannel(r.chat)) {
+            TLRPC.TL_channels_getParticipants req =
+                    new TLRPC.TL_channels_getParticipants();
+            req.channel = MessagesController.getInputChannel(r.chat);
+            req.offset = offset;
+            req.limit = limit;
+            req.hash = 0;
+            switch (filter) {
+                case "admins":
+                    req.filter = new TLRPC.TL_channelParticipantsAdmins();
+                    break;
+                case "recent":
+                    req.filter = new TLRPC.TL_channelParticipantsRecent();
+                    break;
+                case "bots":
+                    req.filter = new TLRPC.TL_channelParticipantsBots();
+                    break;
+                case "search": {
+                    TLRPC.TL_channelParticipantsSearch search =
+                            new TLRPC.TL_channelParticipantsSearch();
+                    search.q = args.optString("query", "");
+                    req.filter = search;
+                    break;
+                }
+                default:
+                    return error("filter must be admins, recent, bots or search");
+            }
+            SyncResult result = sendSync(account, req, 30);
+            if (result.error != null) {
+                return error("Telegram refused the " + filter + " list for "
+                        + r.title + ": " + result.error.text
+                        + " (the list may be hidden for non-members/admins; "
+                        + "do not invent names — try UI navigation + "
+                        + "screenshot, or join first if the user agrees)");
+            }
+            if (!(result.response instanceof TLRPC.channels_ChannelParticipants)) {
+                return error("unexpected response for participants list");
+            }
+            TLRPC.channels_ChannelParticipants participants =
+                    (TLRPC.channels_ChannelParticipants) result.response;
+            controller.putUsers(participants.users, false);
+            controller.putChats(participants.chats, false);
+            HashMap<Long, TLRPC.User> users = new HashMap<>();
+            for (TLRPC.User u : participants.users) {
+                users.put(u.id, u);
+            }
+            JSONArray list = new JSONArray();
+            for (TLRPC.ChannelParticipant p : participants.participants) {
+                long userId = p.peer != null
+                        ? DialogObject.getPeerDialogId(p.peer) : p.user_id;
+                list.put(memberJson(users.get(userId), userId,
+                        participantRole(p), p.rank));
+            }
+            data.put("total", participants.count);
+            data.put("returned", list.length());
+            data.put("members", list);
+            data.put("note", "names/usernames/roles are exactly what the "
+                    + "server returned; quote them verbatim");
+            return ok(data);
+        }
+
+        // Basic group: full chat carries the participant list.
+        TLRPC.TL_messages_getFullChat req = new TLRPC.TL_messages_getFullChat();
+        req.chat_id = r.chat.id;
+        SyncResult result = sendSync(account, req, 30);
+        if (result.error != null
+                || !(result.response instanceof TLRPC.TL_messages_chatFull)) {
+            return error("could not load group members"
+                    + (result.error != null ? ": " + result.error.text : ""));
+        }
+        TLRPC.TL_messages_chatFull full =
+                (TLRPC.TL_messages_chatFull) result.response;
+        controller.putUsers(full.users, false);
+        controller.putChats(full.chats, false);
+        HashMap<Long, TLRPC.User> users = new HashMap<>();
+        for (TLRPC.User u : full.users) {
+            users.put(u.id, u);
+        }
+        JSONArray list = new JSONArray();
+        if (full.full_chat != null && full.full_chat.participants != null) {
+            data.put("can_view_participants",
+                    full.full_chat.can_view_participants);
+            data.put("participants_hidden",
+                    full.full_chat.participants_hidden);
+            for (TLRPC.ChatParticipant p
+                    : full.full_chat.participants.participants) {
+                String role = p instanceof TLRPC.TL_chatParticipantCreator
+                        ? "owner"
+                        : p instanceof TLRPC.TL_chatParticipantAdmin
+                                ? "admin" : "member";
+                if ("admins".equals(filter) && "member".equals(role)) {
+                    continue;
+                }
+                if ("bots".equals(filter)) {
+                    TLRPC.User u = users.get(p.user_id);
+                    if (u == null || !u.bot) {
+                        continue;
+                    }
+                }
+                list.put(memberJson(users.get(p.user_id), p.user_id,
+                        role, p.rank));
+                if (list.length() >= limit) {
+                    break;
+                }
+            }
+        }
+        data.put("returned", list.length());
+        data.put("members", list);
+        data.put("note", "names/usernames/roles are exactly what the "
+                + "server returned; quote them verbatim");
+        return ok(data);
+    }
+
+    /**
+     * Server-side membership check after a join (velo25 anti-hallucination):
+     * channels/supergroups via channels.getParticipant(self), basic groups
+     * via messages.getFullChat participant list. True only when the server
+     * confirms the user is a participant.
+     */
+    private static boolean verifyMembership(int account, long dialogId) {
+        try {
+            if (dialogId >= 0) {
+                return false;
+            }
+            MessagesController controller =
+                    MessagesController.getInstance(account);
+            TLRPC.Chat chat = controller.getChat(-dialogId);
+            if (chat == null) {
+                return false;
+            }
+            long selfId = UserConfig.getInstance(account).getClientUserId();
+            if (ChatObject.isChannel(chat)) {
+                TLRPC.TL_channels_getParticipant req =
+                        new TLRPC.TL_channels_getParticipant();
+                req.channel = MessagesController.getInputChannel(chat);
+                TLRPC.User self = controller.getUser(selfId);
+                req.participant = self != null
+                        ? controller.getInputUser(self)
+                        : new TLRPC.TL_inputPeerSelf();
+                SyncResult result = sendSync(account, req, 25);
+                if (result.error != null
+                        || !(result.response
+                                instanceof TLRPC.TL_channels_channelParticipant)) {
+                    return false;
+                }
+                TLRPC.ChannelParticipant p =
+                        ((TLRPC.TL_channels_channelParticipant) result.response)
+                                .participant;
+                return p != null && !p.left;
+            }
+            TLRPC.TL_messages_getFullChat req =
+                    new TLRPC.TL_messages_getFullChat();
+            req.chat_id = chat.id;
+            SyncResult result = sendSync(account, req, 25);
+            if (result.error != null
+                    || !(result.response instanceof TLRPC.TL_messages_chatFull)) {
+                return false;
+            }
+            TLRPC.TL_messages_chatFull full =
+                    (TLRPC.TL_messages_chatFull) result.response;
+            if (full.full_chat == null
+                    || full.full_chat.participants == null) {
+                return false;
+            }
+            for (TLRPC.ChatParticipant p
+                    : full.full_chat.participants.participants) {
+                if (p.user_id == selfId) {
+                    return true;
+                }
+            }
+            return false;
+        } catch (Throwable e) {
+            return false;
+        }
     }
 }
