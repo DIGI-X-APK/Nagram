@@ -31,6 +31,7 @@ import android.graphics.PorterDuff;
 import android.graphics.PorterDuffColorFilter;
 import android.graphics.Rect;
 import android.graphics.drawable.Drawable;
+import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.net.http.SslError;
 import android.os.Build;
@@ -162,6 +163,8 @@ import org.telegram.ui.bots.ChatAttachAlertBotWebViewLayout;
 import org.telegram.ui.bots.SetupEmojiStatusSheet;
 import org.telegram.ui.bots.WebViewRequestProps;
 
+import tw.nekomimi.nekogram.velo.VeloMiniAppSpoof;
+
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.InputStream;
@@ -189,6 +192,10 @@ public abstract class BotWebViewContainer extends FrameLayout implements Notific
 
     private MyWebView webView;
     private String mUrl;
+    private TextView veloUrlChip;
+    private String veloPendingSpoofScript;
+    private int veloLoadGeneration;
+    private boolean veloStorageCleared;
     private Delegate delegate;
     private WebViewScrollListener webViewScrollListener;
     private Theme.ResourcesProvider resourcesProvider;
@@ -484,6 +491,12 @@ public abstract class BotWebViewContainer extends FrameLayout implements Notific
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 settings.setSafeBrowsingEnabled(false);
             }
+        } else {
+            // VELO: mini apps must not persist anything between opens
+            settings.setCacheMode(WebSettings.LOAD_NO_CACHE);
+            settings.setSaveFormData(false);
+            settings.setSavePassword(false);
+            CookieManager.getInstance().setAcceptThirdPartyCookies(webView, false);
         }
         if (isVerifyingAge()) {
             settings.setMediaPlaybackRequiresUserGesture(false);
@@ -519,6 +532,9 @@ public abstract class BotWebViewContainer extends FrameLayout implements Notific
             webView.setAlpha(0f);
         }
         addView(webView);
+        if (bot) {
+            ensureVeloUrlChip();
+        }
 
         // addJavascriptInterface cannot identify the calling origin or frame. Bot WebViews use
         // WebMessageListener and deliberately fail closed on WebView implementations that do not
@@ -1067,18 +1083,136 @@ public abstract class BotWebViewContainer extends FrameLayout implements Notific
                 setupBotWebMessageBridge();
             }
         }
+        final int veloGeneration = ++veloLoadGeneration;
         NotificationCenter.getInstance(currentAccount).doOnIdle(() -> {
             isPageLoaded = false;
             lastClickMs = 0;
             hasUserPermissions = false;
             mUrl = url;
             checkCreateWebView();
-            if (webView != null) {
-                webView.onResume();
-                webView.loadUrl(url);
+            final MyWebView target = webView;
+            if (target != null) {
+                if (bot && !TextUtils.isEmpty(url) && !url.startsWith("about:")) {
+                    VeloMiniAppSpoof.resolveTimezone(timezone -> {
+                        if (veloGeneration != veloLoadGeneration || webView != target) {
+                            return;
+                        }
+                        final Runnable doLoad = () -> {
+                            if (veloGeneration != veloLoadGeneration || webView != target) {
+                                return;
+                            }
+                            final VeloMiniAppSpoof.Profile profile = VeloMiniAppSpoof.newProfile(getContext(), timezone);
+                            applyVeloSpoof(target, profile);
+                            showVeloUrlChip(url);
+                            target.onResume();
+                            target.loadUrl(url);
+                            updateKeyboardFocusable();
+                        };
+                        if (!veloStorageCleared) {
+                            veloStorageCleared = true;
+                            VeloMiniAppSpoof.clearStorage(ApplicationLoader.applicationContext, target, doLoad);
+                        } else {
+                            doLoad.run();
+                        }
+                    });
+                } else {
+                    target.onResume();
+                    target.loadUrl(url);
+                }
             }
             updateKeyboardFocusable();
         });
+    }
+
+    private void applyVeloSpoof(MyWebView target, VeloMiniAppSpoof.Profile profile) {
+        try {
+            target.getSettings().setUserAgentString(profile.userAgent);
+        } catch (Throwable e) {
+            FileLog.e(e);
+        }
+        veloPendingSpoofScript = profile.script;
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+            try {
+                if (target.veloSpoofHandler != null) {
+                    target.veloSpoofHandler.remove();
+                    target.veloSpoofHandler = null;
+                }
+                target.veloSpoofHandler = WebViewCompat.addDocumentStartJavaScript(target, profile.script, Collections.singleton("*"));
+            } catch (Throwable e) {
+                FileLog.e(e);
+            }
+        }
+    }
+
+    private void ensureVeloUrlChip() {
+        if (veloUrlChip != null) {
+            return;
+        }
+        final TextView chip = new TextView(getContext());
+        chip.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11);
+        chip.setTextColor(0xFFFFFFFF);
+        chip.setSingleLine(true);
+        chip.setEllipsize(TextUtils.TruncateAt.MIDDLE);
+        chip.setGravity(Gravity.CENTER_VERTICAL);
+        chip.setPadding(dp(10), dp(5), dp(10), dp(5));
+        chip.setMaxWidth(Math.max(dp(120), AndroidUtilities.displaySize.x - dp(32)));
+        chip.setElevation(dp(4));
+        final GradientDrawable background = new GradientDrawable();
+        background.setColor(0xCC000000);
+        background.setCornerRadius(dp(14));
+        chip.setBackground(background);
+        chip.setVisibility(GONE);
+        chip.setOnClickListener(v -> {
+            final String url = veloUrlChip == null ? null : String.valueOf(veloUrlChip.getTag());
+            if (!TextUtils.isEmpty(url)) {
+                AndroidUtilities.addToClipboard(url);
+                showLinkCopiedBulletin();
+            }
+        });
+        chip.setOnLongClickListener(v -> {
+            final String url = veloUrlChip == null ? null : String.valueOf(veloUrlChip.getTag());
+            if (!TextUtils.isEmpty(url)) {
+                showVeloUrlDialog(url);
+                return true;
+            }
+            return false;
+        });
+        final FrameLayout.LayoutParams params = new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT);
+        params.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
+        params.topMargin = dp(6);
+        addView(chip, params);
+        veloUrlChip = chip;
+    }
+
+    private void showVeloUrlChip(String url) {
+        if (!bot || TextUtils.isEmpty(url) || url.startsWith("about:")) {
+            return;
+        }
+        ensureVeloUrlChip();
+        if (veloUrlChip == null) {
+            return;
+        }
+        veloUrlChip.setTag(url);
+        veloUrlChip.setText(url);
+        veloUrlChip.setVisibility(VISIBLE);
+    }
+
+    private void showVeloUrlDialog(String url) {
+        final TextView textView = new TextView(getContext());
+        textView.setText(url);
+        textView.setTextIsSelectable(true);
+        textView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13);
+        textView.setPadding(dp(20), dp(10), dp(20), dp(4));
+        new AlertDialog.Builder(getContext(), resourcesProvider)
+                .setTitle("Mini app link")
+                .setView(textView)
+                .setPositiveButton(getString(R.string.Copy), (dialog, which) -> {
+                    AndroidUtilities.addToClipboard(url);
+                    showLinkCopiedBulletin();
+                })
+                .setNegativeButton(getString(R.string.Close), null)
+                .show();
     }
 
     @Override
@@ -1136,11 +1270,18 @@ public abstract class BotWebViewContainer extends FrameLayout implements Notific
 
     public void destroyWebView() {
         d("destroyWebView preserving=" + preserving);
+        veloLoadGeneration++;
+        if (veloUrlChip != null) {
+            veloUrlChip.setVisibility(GONE);
+        }
         if (webView != null) {
             if (webView.getParent() != null) {
                 removeView(webView);
             }
             if (!preserving) {
+                if (bot) {
+                    VeloMiniAppSpoof.clearStorage(ApplicationLoader.applicationContext, webView, null);
+                }
                 webView.destroy();
                 onWebViewDestroyed(webView);
             }
@@ -4222,6 +4363,9 @@ public abstract class BotWebViewContainer extends FrameLayout implements Notific
                             && botWebViewContainer != null
                             && botWebViewContainer.isTrustedDocumentCurrent()) {
                         evaluateJS(BOT_WEB_MESSAGE_SHIM);
+                        if (botWebViewContainer.veloPendingSpoofScript != null) {
+                            evaluateJS(botWebViewContainer.veloPendingSpoofScript);
+                        }
                     }
                     if (!bot) {
                         injectedJS = true;
@@ -5159,6 +5303,7 @@ public abstract class BotWebViewContainer extends FrameLayout implements Notific
         private BotWebViewContainer botWebViewContainer;
         private boolean botWebMessageListenerAdded;
         private ScriptHandler botWebMessageShimHandler;
+        private ScriptHandler veloSpoofHandler;
         private WebViewScrollListener webViewScrollListener;
         private Runnable onCloseListener;
 
