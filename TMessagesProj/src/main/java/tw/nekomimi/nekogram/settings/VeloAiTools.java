@@ -4925,7 +4925,7 @@ public class VeloAiTools {
                 req.channel = MessagesController.getInputChannel(chat);
                 TLRPC.User self = controller.getUser(selfId);
                 req.participant = self != null
-                        ? controller.getInputUser(self)
+                        ? MessagesController.getInputPeer(self)
                         : new TLRPC.TL_inputPeerSelf();
                 SyncResult result = sendSync(account, req, 25);
                 if (result.error != null
