@@ -43,6 +43,22 @@ let openSeq = 0;
 let liveSeq = 0;
 let chatSeq = 0;
 
+function cacheChatsPut(key, value) {
+  chatsCache.set(key, value);
+  if (chatsCache.size > 40) {
+    const first = chatsCache.keys().next().value;
+    if (first !== key) chatsCache.delete(first);
+  }
+}
+
+function cacheMsgsPut(key, value) {
+  msgsCache.set(key, value);
+  if (msgsCache.size > 60) {
+    const first = msgsCache.keys().next().value;
+    if (first !== key) msgsCache.delete(first);
+  }
+}
+
 const EMOJIS = ["😀","😁","😂","🤣","😊","😍","😘","😎","🤔","😴","😢","😭","😮","😡","🥰","👍","👎","❤️","🔥","🎉","👏","🙏","💪","👌","🤝","💯","⭐","❌","✅","⬆️","⬇️","↗️","↙️","💬","📷","🎥","🎵","⚡","🌟","🍀","☀️","🌙","💧","🔑","🎁","📌","✏️","🗑️"];
 const REACTIONS = ["❤️","👍","🔥","🎉","😂","😮","😢","👏"];
 
@@ -338,13 +354,13 @@ async function loadChats(reset) {
     $("chatSearch").value = "";
     const cached = chatsCache.get(key);
     chats = cached ? cached.slice() : [];
-    chatOffset = chats.length;
     renderChats();
   }
+  const requestOffset = reset ? 0 : chatOffset;
   try {
     const data = await tool("list_chats", {
       folder_id: folderId, unread_only: unreadOnly,
-      offset: chatOffset, limit: 50
+      offset: requestOffset, limit: 50
     });
     if (seq !== chatSeq) return;   // account/folder changed meanwhile
     const items = data.dialogs || [];
@@ -353,9 +369,9 @@ async function loadChats(reset) {
       const seen = new Set(chats.map(c => c.id));
       for (const it of items) if (!seen.has(it.id)) chats.push(it);
     }
-    chatOffset = reset ? items.length : chatOffset + items.length;
+    chatOffset = requestOffset + items.length;
     chatsHasMore = !!data.has_more;
-    chatsCache.set(key, chats.slice());
+    cacheChatsPut(key, chats.slice());
     renderChats();
   } catch (e) {
     if (reset && !chats.length) toast("chats load failed: " + e.message);
@@ -473,7 +489,7 @@ async function openChat(item) {
     messages = new Map(list.map(m => [m.id, m]));
     oldestId = data.oldest_id || 0;
     hasMoreMsgs = !!data.has_more;
-    msgsCache.set(key, { list, oldestId, hasMore: hasMoreMsgs });
+    cacheMsgsPut(key, { list, oldestId, hasMore: hasMoreMsgs });
     renderMessages(true);
     if (item.type === "bot" && messages.size === 0) renderBotStart();
   } catch (e) {
@@ -843,7 +859,7 @@ async function refreshOpenMessages() {
     oldestId = Math.min(oldestId || Infinity, data.oldest_id || Infinity);
     if (oldestId === Infinity) oldestId = data.oldest_id || 0;
     hasMoreMsgs = !!data.has_more;
-    msgsCache.set(key, {
+    cacheMsgsPut(key, {
       list: [...messages.values()].sort((a, b) => a.id - b.id),
       oldestId, hasMore: hasMoreMsgs
     });
