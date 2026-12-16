@@ -120,6 +120,11 @@ public class VeloWebPanel {
             }
             boolean get = NanoHTTPD.Method.GET.equals(session.getMethod());
             boolean post = NanoHTTPD.Method.POST.equals(session.getMethod());
+            // velo28: Telegram web UI + its data API live here too.
+            if (uri.startsWith("/api/tg/") || uri.equals("/app")
+                    || uri.equals("/app.css") || uri.equals("/app.js")) {
+                return VeloWebApi.handle(session, toolExecutor);
+            }
             switch (uri) {
                 case "/":
                 case "/index.html":
@@ -380,7 +385,7 @@ public class VeloWebPanel {
         return assetBytes(bytes, "application/json");
     }
 
-    private static NanoHTTPD.Response asset(String name, String mime)
+    static NanoHTTPD.Response asset(String name, String mime)
             throws IOException {
         byte[] bytes;
         try (InputStream in = ApplicationLoader.applicationContext

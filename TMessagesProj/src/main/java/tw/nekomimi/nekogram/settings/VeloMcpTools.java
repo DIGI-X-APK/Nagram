@@ -130,6 +130,31 @@ public class VeloMcpTools {
                     props(prop("chat", "string", CHAT),
                             prop("confirm", "boolean", "MUST be true: explicit confirmation for this destructive call")),
                     req("chat", "confirm")));
+            tools.put(def("set_dialog_pin",
+                    "Pin or unpin an explicitly named chat in the chat list (pinned=true/false). Resulting dialog state is verified and reported back (verified flag).",
+                    props(prop("chat", "string", CHAT),
+                            prop("pinned", "boolean", "true to pin, false to unpin")),
+                    req("chat", "pinned")));
+            tools.put(def("set_dialog_mute",
+                    "Mute (forever) or unmute notifications for an explicitly named chat (muted=true/false). Verified via the local mute state before success is reported.",
+                    props(prop("chat", "string", CHAT),
+                            prop("muted", "boolean", "true to mute forever, false to unmute")),
+                    req("chat", "muted")));
+            tools.put(def("set_dialog_archive",
+                    "Archive an explicitly named chat (move to the Archived folder) or unarchive it (archived=true/false). Verified by folder membership before success is reported.",
+                    props(prop("chat", "string", CHAT),
+                            prop("archived", "boolean", "true to archive, false to unarchive")),
+                    req("chat", "archived")));
+            tools.put(def("block_user",
+                    "DESTRUCTIVE: block a user in a private chat (explicit username/dialog id). Requires confirm=true. Post-call block state is reported honestly (verified flag).",
+                    props(prop("chat", "string", CHAT),
+                            prop("confirm", "boolean", "MUST be true: explicit confirmation for this destructive call")),
+                    req("chat", "confirm")));
+            tools.put(def("unblock_user",
+                    "Unblock a user in a private chat (explicit username/dialog id). Requires confirm=true. Post-call block state is reported honestly (verified flag).",
+                    props(prop("chat", "string", CHAT),
+                            prop("confirm", "boolean", "MUST be true: explicit confirmation for this destructive call")),
+                    req("chat", "confirm")));
             tools.put(def("mark_read",
                     "Mark one explicitly named chat as read. The chat must be named (exact username or dialog id); there is no current-chat fallback over MCP.",
                     props(prop("chat", "string", CHAT)),
@@ -449,6 +474,77 @@ public class VeloMcpTools {
         }
     }
 
+    /**
+     * velo28 web API entry point: same execution and safety locks as
+     * {@link #callTool}, but returns the plain parsed JSON result (the
+     * internal tool object) instead of the MCP envelope. Sticker/GIF
+     * preview images (returned to MCP callers as image blocks) are
+     * attached as "_images": [{mime, data}] base64 entries in list
+     * order. Errors come back as {ok:false, error:"..."}.
+     */
+    public static JSONObject callDataTool(String name, JSONObject args) {
+        try {
+            JSONObject result = callTool(name, args);
+            JSONArray content = result.optJSONArray("content");
+            JSONObject parsed = null;
+            JSONArray images = new JSONArray();
+            String firstText = "";
+            if (content != null) {
+                for (int i = 0; i < content.length(); i++) {
+                    JSONObject block = content.optJSONObject(i);
+                    if (block == null) {
+                        continue;
+                    }
+                    String type = block.optString("type", "");
+                    if ("image".equals(type)) {
+                        JSONObject img = new JSONObject();
+                        img.put("mime", block.optString("mimeType",
+                                "image/png"));
+                        img.put("data", block.optString("data", ""));
+                        images.put(img);
+                    } else if ("text".equals(type)) {
+                        String text = block.optString("text", "");
+                        if (firstText.isEmpty()) {
+                            firstText = text;
+                        }
+                        if (parsed == null) {
+                            try {
+                                JSONObject candidate = new JSONObject(text);
+                                if (candidate.has("ok")) {
+                                    parsed = candidate;
+                                }
+                            } catch (Exception ignored) {
+                            }
+                        }
+                    }
+                }
+            }
+            JSONObject structured = result.optJSONObject("structuredContent");
+            if (structured != null) {
+                parsed = structured;
+            }
+            JSONObject out = parsed != null ? parsed : new JSONObject();
+            if (parsed == null) {
+                out.put("ok", !result.optBoolean("isError", true));
+                out.put("error", firstText.isEmpty() ? "tool failed"
+                        : firstText);
+            }
+            if (images.length() > 0) {
+                out.put("_images", images);
+            }
+            return out;
+        } catch (Exception e) {
+            JSONObject out = new JSONObject();
+            try {
+                out.put("ok", false);
+                out.put("error", e.getMessage() == null ? "tool failed"
+                        : e.getMessage());
+            } catch (Exception ignored) {
+            }
+            return out;
+        }
+    }
+
     /** Maps MCP tool names to the existing VeloAiTools names. */
     private static String internalName(String mcpName) {
         switch (mcpName) {
@@ -472,6 +568,11 @@ public class VeloMcpTools {
             case "delete_messages":
             case "delete_chat_history":
             case "leave_chat":
+            case "set_dialog_pin":
+            case "set_dialog_mute":
+            case "set_dialog_archive":
+            case "block_user":
+            case "unblock_user":
             case "mark_read":
             case "press_button":
             case "forward_messages":
@@ -600,6 +701,8 @@ public class VeloMcpTools {
             }
             case "delete_messages":
             case "delete_chat_history":
+            case "block_user":
+            case "unblock_user":
             case "leave_chat": {
                 String chatError = explicitTargetError(name, args, "chat", account);
                 if (chatError != null) {

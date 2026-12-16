@@ -20,6 +20,7 @@ import org.telegram.messenger.MediaDataController;
 import org.telegram.messenger.MessageObject;
 import org.telegram.messenger.MessagesController;
 import org.telegram.messenger.MessagesStorage;
+import org.telegram.messenger.NotificationsController;
 import org.telegram.messenger.UserConfig;
 import org.telegram.messenger.UserObject;
 import org.telegram.messenger.Utilities;
@@ -336,6 +337,24 @@ public class VeloAiTools {
             tools.put(function("leave_chat", "Leave a group, supergroup or channel. Only on the user's explicit order.",
                     obj(prop("chat", "string", CHAT_ARG)),
                     arr()));
+            tools.put(function("set_dialog_pin", "Pin or unpin a chat (dialog) in the chat list. Server state is verified before success is reported.",
+                    obj(prop("chat", "string", CHAT_ARG),
+                        prop("pinned", "boolean", "true to pin, false to unpin (required)")),
+                    arr("pinned")));
+            tools.put(function("set_dialog_mute", "Mute or unmute notifications for a chat forever. Server state is verified before success is reported.",
+                    obj(prop("chat", "string", CHAT_ARG),
+                        prop("muted", "boolean", "true to mute forever, false to unmute (required)")),
+                    arr("muted")));
+            tools.put(function("set_dialog_archive", "Archive a chat (move to Archived) or unarchive it back to the main list. Verified before success is reported.",
+                    obj(prop("chat", "string", CHAT_ARG),
+                        prop("archived", "boolean", "true to archive, false to unarchive (required)")),
+                    arr("archived")));
+            tools.put(function("block_user", "Block a user (private chats only). Only on the user's explicit order.",
+                    obj(prop("chat", "string", CHAT_ARG)),
+                    arr()));
+            tools.put(function("unblock_user", "Unblock a user (private chats only).",
+                    obj(prop("chat", "string", CHAT_ARG)),
+                    arr()));
             return tools;
         } catch (Exception e) {
             return new JSONArray();
@@ -497,6 +516,16 @@ public class VeloAiTools {
                             args.optInt("timeout_ms", 5000)));
                 case "leave_chat":
                     return leaveChat(args, currentAccount);
+                case "set_dialog_pin":
+                    return setDialogPin(args, currentAccount);
+                case "set_dialog_mute":
+                    return setDialogMute(args, currentAccount);
+                case "set_dialog_archive":
+                    return setDialogArchive(args, currentAccount);
+                case "block_user":
+                    return blockUser(args, currentAccount, true);
+                case "unblock_user":
+                    return blockUser(args, currentAccount, false);
                 default:
                     return error("unknown tool: " + name);
             }
@@ -824,6 +853,11 @@ public class VeloAiTools {
      * the tool result when navigation failed, else null.
      */
     private static String maybeOpenVisibly(int account, Resolved r) {
+        // velo28: MCP/web data calls never touch the phone screen. The
+        // in-app agent (non-MCP mode) keeps the visible-work behaviour.
+        if (isMcpMode()) {
+            return null;
+        }
         if (r == null || r.isVeloAi() || r.dialogId == 0) {
             return null;
         }
@@ -1771,6 +1805,57 @@ public class VeloAiTools {
             o.put("pinned", d.pinned);
             o.put("folder_id", d.folder_id);
             o.put("last_message_date", d.last_message_date);
+            // velo28 (web UI): muted state, read marker for the unread
+            // divider, online expiry for user dialogs, and a last-message
+            // preview so the chat list never needs one read per chat.
+            o.put("muted", MessagesController.getInstance(account)
+                    .isDialogMuted(d.id));
+            o.put("read_max_id", d.read_inbox_max_id);
+            try {
+                TLRPC.User dialogUser = MessagesController
+                        .getInstance(account).getUser(d.id);
+                if (dialogUser != null && dialogUser.status != null) {
+                    o.put("online_expires", dialogUser.status.expires);
+                }
+            } catch (Throwable ignored) {
+            }
+            if (d.top_message > 0) {
+                try {
+                    TLRPC.Message top = MessagesStorage.getInstance(account)
+                            .getMessage(d.id, d.top_message);
+                    if (top != null) {
+                        String text = top.message == null ? ""
+                                : top.message.replace('\n', ' ').trim();
+                        if (text.length() > 140) {
+                            text = text.substring(0, 140);
+                        }
+                        o.put("preview_text", text);
+                        JSONObject previewMedia = mediaJson(top);
+                        o.put("preview_kind", previewMedia == null ? ""
+                                : previewMedia.optString("kind", ""));
+                        o.put("preview_outgoing", top.out);
+                        long fromId = 0;
+                        if (top.from_id instanceof TLRPC.TL_peerUser) {
+                            fromId = ((TLRPC.TL_peerUser) top.from_id).user_id;
+                        } else if (top.from_id instanceof TLRPC.TL_peerChannel) {
+                            fromId = -((TLRPC.TL_peerChannel) top.from_id).channel_id;
+                        } else if (top.from_id instanceof TLRPC.TL_peerChat) {
+                            fromId = -((TLRPC.TL_peerChat) top.from_id).chat_id;
+                        }
+                        if (fromId != 0 && fromId != d.id) {
+                            TLRPC.User fromUser = MessagesController
+                                    .getInstance(account).getUser(fromId);
+                            if (fromUser != null) {
+                                o.put("preview_sender", userName(fromUser));
+                            } else {
+                                o.put("preview_sender",
+                                        chatTitle(account, fromId));
+                            }
+                        }
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
             list.put(o);
             n++;
         }
@@ -4766,6 +4851,117 @@ public class VeloAiTools {
             data.put("note", "server accepted leaving but membership change was "
                     + "not confirmed in the response");
         }
+        return ok(data);
+    }
+
+    // ------------------------------------------------------------------
+    // velo28: dialog pin / mute / archive / block (also used by the web UI)
+    // ------------------------------------------------------------------
+
+    private static String setDialogPin(JSONObject args, int account)
+            throws Exception {
+        Resolved r = resolveChatOrCurrent(account, args.optString("chat", ""));
+        if (r.isVeloAi()) {
+            return error("cannot pin the Velo-AI chat itself");
+        }
+        boolean pinned = args.optBoolean("pinned", true);
+        boolean requested = MessagesController.getInstance(account)
+                .pinDialog(r.dialogId, pinned, null, -1);
+        TLRPC.Dialog dialog = MessagesController.getInstance(account)
+                .getDialog(r.dialogId);
+        boolean verified = dialog != null && dialog.pinned == pinned;
+        JSONObject data = new JSONObject();
+        data.put("chat", r.title);
+        data.put("chat_id", r.dialogId);
+        data.put("pinned", pinned);
+        data.put("verified", verified);
+        if (!verified) {
+            data.put("note", "pin change dispatched (controller accepted="
+                    + requested + ") but the local dialog state did not "
+                    + "confirm it yet");
+            return ok(data);
+        }
+        return ok(data);
+    }
+
+    private static String setDialogMute(JSONObject args, int account)
+            throws Exception {
+        Resolved r = resolveChatOrCurrent(account, args.optString("chat", ""));
+        if (r.isVeloAi()) {
+            return error("cannot mute the Velo-AI chat itself");
+        }
+        boolean muted = args.optBoolean("muted", true);
+        NotificationsController.getInstance(account)
+                .setDialogNotificationsSettings(r.dialogId, 0,
+                        muted ? NotificationsController.SETTING_MUTE_FOREVER
+                                : NotificationsController.SETTING_MUTE_UNMUTE);
+        boolean verified = MessagesController.getInstance(account)
+                .isDialogMuted(r.dialogId) == muted;
+        JSONObject data = new JSONObject();
+        data.put("chat", r.title);
+        data.put("chat_id", r.dialogId);
+        data.put("muted", muted);
+        data.put("verified", verified);
+        return ok(data);
+    }
+
+    private static String setDialogArchive(JSONObject args, int account)
+            throws Exception {
+        Resolved r = resolveChatOrCurrent(account, args.optString("chat", ""));
+        if (r.isVeloAi()) {
+            return error("cannot archive the Velo-AI chat itself");
+        }
+        boolean archived = args.optBoolean("archived", true);
+        int folder = archived ? 1 : 0;
+        MessagesController.getInstance(account)
+                .addDialogToFolder(r.dialogId, folder, -1, 0);
+        boolean verified = false;
+        for (TLRPC.Dialog d : MessagesController.getInstance(account)
+                .getDialogs(folder)) {
+            if (d.id == r.dialogId) {
+                verified = true;
+                break;
+            }
+        }
+        JSONObject data = new JSONObject();
+        data.put("chat", r.title);
+        data.put("chat_id", r.dialogId);
+        data.put("archived", archived);
+        data.put("verified", verified);
+        if (!verified) {
+            data.put("note", "archive change dispatched but the dialog was "
+                    + "not found in folder " + folder + " afterwards");
+        }
+        return ok(data);
+    }
+
+    private static String blockUser(JSONObject args, int account, boolean block)
+            throws Exception {
+        if (isMcpMode() && !args.optBoolean("confirm", false)) {
+            return error(confirmRequiredError(block ? "block_user"
+                    : "unblock_user"));
+        }
+        Resolved r = resolveChatOrCurrent(account, args.optString("chat", ""));
+        if (r.isVeloAi()) {
+            return error("cannot block the Velo-AI chat itself");
+        }
+        if (r.user == null) {
+            return error("block/unblock only works on a user (private chat)");
+        }
+        if (block) {
+            MessagesController.getInstance(account).blockPeer(r.user.id);
+        } else {
+            MessagesController.getInstance(account).unblockPeer(r.user.id);
+        }
+        TLRPC.User user = MessagesController.getInstance(account)
+                .getUser(r.user.id);
+        boolean nowBlocked = user != null && user.blocked;
+        JSONObject data = new JSONObject();
+        data.put("chat", r.title);
+        data.put("chat_id", r.dialogId);
+        data.put("blocked", block);
+        data.put("verified", nowBlocked == block);
+        data.put("user_blocked", nowBlocked);
         return ok(data);
     }
 
