@@ -4,9 +4,8 @@ import org.json.JSONObject;
 import org.telegram.messenger.ApplicationLoader;
 import org.telegram.messenger.FileLog;
 
-import java.io.ByteArrayOutputStream;
 import java.io.IOException;
-import java.io.InputStream;
+import java.net.ServerSocket;
 import java.net.Inet4Address;
 import java.net.InetAddress;
 import java.net.NetworkInterface;
@@ -24,28 +23,34 @@ import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 
-import fi.iki.elonen.NanoHTTPD;
 
 /**
- * MCP Streamable HTTP server for VeloGram (velo26).
+ * Phone server lifecycle + MCP endpoint for VeloGram (velo26, engine
+ * replaced velo32).
  *
- * Transport: JSON-RPC 2.0 over HTTP POST on 0.0.0.0:9010/mcp, implemented
- * on the NanoHTTPD copy the app already depends on (2.3.1 — no new
- * dependency, no APK size change). Legacy MCP revision only (initialize
- * handshake, up to 2025-11-25): unknown methods such as server/discover
- * get an immediate JSON-RPC method-not-found, notifications get HTTP 202
+ * Transport: Ktor CIO (see {@link VeloHttpServer}) on 0.0.0.0:9010,
+ * replacing NanoHTTPD. Routes: settings panel / + /api/settings/*,
+ * /api/tg/* (existing + velo32 contract), and MCP JSON-RPC 2.0 over
+ * HTTP POST on /mcp. Legacy MCP revision only (initialize handshake,
+ * up to 2025-11-25): unknown methods such as server/discover get an
+ * immediate JSON-RPC method-not-found, notifications get HTTP 202
  * with no body, GET on /mcp gets 405. Methods: initialize,
- * notifications/initialized, ping, tools/list, tools/call. Tool calls run
- * on a single dedicated worker thread (Telegram/UI tools must be
- * serialized) with a hard timeout; the HTTP threads never touch Telegram
- * directly and the UI thread is never blocked by the server itself.
+ * notifications/initialized, ping, tools/list, tools/call. Tool calls
+ * run on a single dedicated worker thread (Telegram/UI tools must be
+ * serialized) with a hard timeout.
  *
- * Every request requires "Authorization: Bearer <token>" where the token
- * is generated on the phone (VeloAiConfig) and stored only in app-private
- * preferences. The server is OFF unless the user enables it in settings;
- * while enabled a foreground service (VeloMcpService) keeps it alive.
+ * Lane executors keep request classes apart so media downloads and
+ * long-polls can never starve API commands (the velo30 slowness):
+ * command 16, media 12, long-poll 8, MCP wait 4, plus the web tool
+ * pool and the single MCP tool thread.
+ *
+ * Every /mcp request requires "Authorization: Bearer <token>" where
+ * the token is generated on the phone (VeloAiConfig) and stored only
+ * in app-private preferences. The server is OFF unless the user
+ * enables it in settings; while enabled a foreground service
+ * (VeloMcpService) keeps it alive.
  */
-public class VeloMcpServer extends NanoHTTPD {
+public class VeloMcpServer {
 
     private static final int MAX_BODY_BYTES = 128 * 1024 * 1024;
     private static final long TOOL_TIMEOUT_SECONDS = 150;
@@ -60,13 +65,29 @@ public class VeloMcpServer extends NanoHTTPD {
     private static volatile long lastClientTime;
 
     private final ExecutorService toolExecutor;
-    // velo29: the web UI is a data-only client. Its tool calls run on
-    // this pool so a slow chat read never blocks another browser
-    // request (the old single tool thread serialized everything).
+    // Web tool pool: /api/tg/tool executions wait here with a timeout
+    // while the command lane thread that accepted them stays bounded.
     private final ExecutorService webExecutor;
+    private final ExecutorService commandLane;
+    private final ExecutorService mediaLane;
+    private final ExecutorService longPollLane;
+    private final ExecutorService mcpLane;
+    private VeloHttpServer.Running httpServer;
+
+    private static ExecutorService lane(String name, int threads) {
+        return Executors.newFixedThreadPool(threads, new ThreadFactory() {
+            private int n;
+
+            @Override
+            public synchronized Thread newThread(Runnable r) {
+                Thread t = new Thread(r, name + (++n));
+                t.setDaemon(true);
+                return t;
+            }
+        });
+    }
 
     private VeloMcpServer() {
-        super("0.0.0.0", VeloAiConfig.MCP_PORT);
         toolExecutor = Executors.newSingleThreadExecutor(new ThreadFactory() {
             @Override
             public Thread newThread(Runnable r) {
@@ -75,16 +96,11 @@ public class VeloMcpServer extends NanoHTTPD {
                 return t;
             }
         });
-        webExecutor = Executors.newFixedThreadPool(6, new ThreadFactory() {
-            private int n;
-
-            @Override
-            public synchronized Thread newThread(Runnable r) {
-                Thread t = new Thread(r, "VeloWeb" + (++n));
-                t.setDaemon(true);
-                return t;
-            }
-        });
+        webExecutor = lane("VeloWeb", 12);
+        commandLane = lane("VeloCmd", 16);
+        mediaLane = lane("VeloMedia", 12);
+        longPollLane = lane("VeloPoll", 8);
+        mcpLane = lane("VeloMcpWait", 4);
     }
 
     // ------------------------------------------------------------------
@@ -96,17 +112,31 @@ public class VeloMcpServer extends NanoHTTPD {
             return;
         }
         lastError = "";
-        VeloMcpServer server = new VeloMcpServer();
-        try {
-            server.start(NanoHTTPD.SOCKET_READ_TIMEOUT, true);
+        // Synchronous bind check so "port already in use" is reported
+        // exactly like before, instead of failing silently in CIO.
+        try (ServerSocket probe = new ServerSocket(VeloAiConfig.MCP_PORT)) {
+            probe.setReuseAddress(true);
         } catch (IOException e) {
             lastError = e.getMessage() == null ? "could not bind port "
                     + VeloAiConfig.MCP_PORT : e.getMessage();
-            try {
-                server.stop();
-            } catch (Throwable ignored) {
-            }
             throw e;
+        }
+        VeloMcpServer server = new VeloMcpServer();
+        try {
+            VeloRouter router = new VeloRouter(
+                    server.toolExecutor, server.webExecutor);
+            server.httpServer = VeloHttpServer.start(
+                    VeloAiConfig.MCP_PORT, router,
+                    server.commandLane, server.mediaLane,
+                    server.longPollLane, server.mcpLane);
+        } catch (Throwable e) {
+            lastError = e.getMessage() == null ? "could not bind port "
+                    + VeloAiConfig.MCP_PORT : e.getMessage();
+            server.shutdownLanes();
+            if (e instanceof IOException) {
+                throw (IOException) e;
+            }
+            throw new IOException(lastError, e);
         }
         instance = server;
         sessionId = "velogram-" + Long.toHexString(System.nanoTime());
@@ -120,7 +150,7 @@ public class VeloMcpServer extends NanoHTTPD {
         sessionId = "";
         if (server != null) {
             try {
-                server.stop();
+                server.shutdown();
             } catch (Throwable e) {
                 FileLog.e(e);
             }
@@ -154,11 +184,21 @@ public class VeloMcpServer extends NanoHTTPD {
         lastClientTime = System.currentTimeMillis();
     }
 
-    @Override
-    public void stop() {
-        super.stop();
+    private void shutdown() {
+        if (httpServer != null) {
+            httpServer.stop();
+            httpServer = null;
+        }
+        shutdownLanes();
+    }
+
+    private void shutdownLanes() {
         toolExecutor.shutdownNow();
         webExecutor.shutdownNow();
+        commandLane.shutdownNow();
+        mediaLane.shutdownNow();
+        longPollLane.shutdownNow();
+        mcpLane.shutdownNow();
     }
 
     /** LAN IPv4 addresses of this phone, for the settings screen / docs. */
@@ -190,23 +230,21 @@ public class VeloMcpServer extends NanoHTTPD {
     // HTTP handling
     // ------------------------------------------------------------------
 
-    @Override
-    public Response serve(IHTTPSession session) {
+    /**
+     * MCP endpoint only (panel/API routes are dispatched by
+     * {@link VeloRouter} before this). Behaviour is byte-for-byte the
+     * velo31 protocol: GET 405 before auth, Bearer token, POST only,
+     * notifications 202 empty, unknown methods (server/discover)
+     * JSON-RPC -32601, legacy protocol negotiation.
+     */
+    public static VeloHttp.Response handleMcp(VeloHttp.Request session,
+                                              ExecutorService toolExecutor) {
         try {
-            String uri0 = session.getUri();
-            // velo27: the web settings panel (and its /api/settings
-            // routes) live on this same server/port. The panel has no
-            // login by the owner's explicit order (trusted LAN only);
-            // /mcp below keeps its Bearer-token auth unchanged.
-            Response web = VeloWebPanel.handle(session, toolExecutor, webExecutor);
-            if (web != null) {
-                return web;
-            }
             // GET on the MCP endpoint: immediate 405 (this server offers
             // no GET SSE stream), before auth — it reveals nothing and
             // legacy clients probe it during connection setup.
-            if (Method.GET.equals(session.getMethod())) {
-                return jsonResponse(Response.Status.METHOD_NOT_ALLOWED,
+            if (VeloHttp.Method.GET.equals(session.getMethod())) {
+                return jsonResponse(VeloHttp.Status.METHOD_NOT_ALLOWED,
                         rpcError(null, -32600,
                                 "GET is not supported on this MCP endpoint; "
                                         + "use POST with JSON-RPC 2.0"),
@@ -219,26 +257,26 @@ public class VeloMcpServer extends NanoHTTPD {
             String auth = headers.get("authorization");
             String expected = "Bearer " + VeloAiConfig.getMcpToken();
             if (auth == null || !constantTimeEquals(auth, expected)) {
-                return jsonResponse(Response.Status.UNAUTHORIZED,
+                return jsonResponse(VeloHttp.Status.UNAUTHORIZED,
                         rpcError(null, -32001,
                                 "unauthorized: missing or wrong MCP token "
                                         + "(Authorization: Bearer <token> required)"),
                         null);
             }
-            if (!Method.POST.equals(session.getMethod())) {
-                return jsonResponse(Response.Status.METHOD_NOT_ALLOWED,
+            if (!VeloHttp.Method.POST.equals(session.getMethod())) {
+                return jsonResponse(VeloHttp.Status.METHOD_NOT_ALLOWED,
                         rpcError(null, -32600,
                                 "only POST with JSON-RPC 2.0 bodies is supported"),
                         null);
             }
             String uri = session.getUri();
             if (!"/".equals(uri) && !"/mcp".equals(uri)) {
-                return jsonResponse(Response.Status.NOT_FOUND,
+                return jsonResponse(VeloHttp.Status.NOT_FOUND,
                         rpcError(null, -32600, "unknown endpoint: " + uri),
                         null);
             }
             if (!VeloAiConfig.isMcpEnabled()) {
-                return jsonResponse(Response.Status.SERVICE_UNAVAILABLE,
+                return jsonResponse(VeloHttp.Status.SERVICE_UNAVAILABLE,
                         rpcError(null, -32002,
                                 "MCP server is off. Enable it in the web "
                                         + "panel (" + VeloWebPanel.panelUrl()
@@ -247,12 +285,17 @@ public class VeloMcpServer extends NanoHTTPD {
             }
             noteMcpClient(headers.get("remote-address"));
 
-            String text = new String(readBody(session), StandardCharsets.UTF_8);
+            if (session.body.length > MAX_BODY_BYTES) {
+                return jsonResponse(VeloHttp.Status.PAYLOAD_TOO_LARGE,
+                        rpcError(null, -32600, "request body too large"),
+                        null);
+            }
+            String text = new String(session.body, StandardCharsets.UTF_8);
             JSONObject req;
             try {
                 req = new JSONObject(text);
             } catch (Exception e) {
-                return jsonResponse(Response.Status.BAD_REQUEST,
+                return jsonResponse(VeloHttp.Status.BAD_REQUEST,
                         rpcError(null, -32700, "parse error: " + e.getMessage()),
                         null);
             }
@@ -266,7 +309,7 @@ public class VeloMcpServer extends NanoHTTPD {
 
             if (method.startsWith("notifications/")) {
                 // Notifications have no response (initialize handshake steps).
-                return newFixedLengthResponse(Response.Status.ACCEPTED,
+                return VeloHttp.Response.newFixedLengthResponse(VeloHttp.Status.ACCEPTED,
                         "application/json", "");
             }
 
@@ -282,16 +325,16 @@ public class VeloMcpServer extends NanoHTTPD {
                     serverInfo.put("name", "velogram");
                     serverInfo.put("version", appVersion());
                     result.put("serverInfo", serverInfo);
-                    return jsonResponse(Response.Status.OK,
+                    return jsonResponse(VeloHttp.Status.OK,
                             rpcResult(id, result), sessionId);
                 }
                 case "ping":
-                    return jsonResponse(Response.Status.OK,
+                    return jsonResponse(VeloHttp.Status.OK,
                             rpcResult(id, new JSONObject()), sessionId);
                 case "tools/list": {
                     JSONObject result = new JSONObject();
                     result.put("tools", VeloMcpTools.definitions());
-                    return jsonResponse(Response.Status.OK,
+                    return jsonResponse(VeloHttp.Status.OK,
                             rpcResult(id, result), sessionId);
                 }
                 case "tools/call": {
@@ -324,63 +367,25 @@ public class VeloMcpServer extends NanoHTTPD {
                         toolResult = toolErrorResult("tool \"" + toolName
                                 + "\" interrupted");
                     }
-                    return jsonResponse(Response.Status.OK,
+                    return jsonResponse(VeloHttp.Status.OK,
                             rpcResult(id, toolResult), sessionId);
                 }
                 default:
-                    return jsonResponse(Response.Status.OK,
+                    return jsonResponse(VeloHttp.Status.OK,
                             rpcError(id, -32601, "method not found: " + method),
                             sessionId);
             }
         } catch (Throwable e) {
             FileLog.e(e);
             try {
-                return jsonResponse(Response.Status.INTERNAL_ERROR,
+                return jsonResponse(VeloHttp.Status.INTERNAL_ERROR,
                         rpcError(null, -32603, "internal error: "
                                 + e.getMessage()), null);
             } catch (Throwable ignored) {
-                return newFixedLengthResponse(
-                        Response.Status.INTERNAL_ERROR, "text/plain", "error");
+                return VeloHttp.Response.newFixedLengthResponse(
+                        VeloHttp.Status.INTERNAL_ERROR, "text/plain", "error");
             }
         }
-    }
-
-    private static byte[] readBody(IHTTPSession session) throws IOException {
-        long expected = -1;
-        String length = session.getHeaders().get("content-length");
-        if (length != null) {
-            try {
-                expected = Long.parseLong(length.trim());
-                if (expected > MAX_BODY_BYTES) {
-                    throw new IOException("request body too large ("
-                            + expected + " bytes)");
-                }
-            } catch (NumberFormatException ignored) {
-                expected = -1;
-            }
-        }
-        InputStream in = session.getInputStream();
-        ByteArrayOutputStream out = new ByteArrayOutputStream();
-        byte[] buffer = new byte[64 * 1024];
-        long total = 0;
-        // With Content-Length (the normal case) read exactly that many
-        // bytes; reading to EOF would block on a keep-alive connection.
-        while (expected < 0 || total < expected) {
-            int want = buffer.length;
-            if (expected >= 0) {
-                want = (int) Math.min(buffer.length, expected - total);
-            }
-            int n = in.read(buffer, 0, want);
-            if (n < 0) {
-                break;
-            }
-            total += n;
-            if (total > MAX_BODY_BYTES) {
-                throw new IOException("request body too large");
-            }
-            out.write(buffer, 0, n);
-        }
-        return out.toByteArray();
     }
 
     private static boolean constantTimeEquals(String a, String b) {
@@ -413,9 +418,10 @@ public class VeloMcpServer extends NanoHTTPD {
         }
     }
 
-    private static Response jsonResponse(Response.Status status,
+    private static VeloHttp.Response jsonResponse(VeloHttp.Status status,
                                          JSONObject body, String mcpSessionId) {
-        Response response = newFixedLengthResponse(status, "application/json",
+        VeloHttp.Response response = VeloHttp.Response.newFixedLengthResponse(
+                status, "application/json",
                 body == null ? "" : body.toString());
         if (mcpSessionId != null && !mcpSessionId.isEmpty()) {
             response.addHeader("Mcp-Session-Id", mcpSessionId);

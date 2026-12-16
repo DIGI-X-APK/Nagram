@@ -21,10 +21,9 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.TimeUnit;
 
-import fi.iki.elonen.NanoHTTPD;
 
 /**
- * Web settings panel for VeloGram (velo27), served by the same NanoHTTPD
+ * Web settings panel for VeloGram (velo27), served by the same Ktor CIO
  * server as MCP on 0.0.0.0:9010: GET / is the panel, /mcp stays the MCP
  * JSON-RPC endpoint. Static assets live in assets/velo_web/ and work
  * fully offline on the LAN; all settings read/write the exact same
@@ -111,7 +110,7 @@ public class VeloWebPanel {
     // ------------------------------------------------------------------
 
     /** Returns a response for panel/settings routes, or null. */
-    public static NanoHTTPD.Response handle(NanoHTTPD.IHTTPSession session,
+    public static VeloHttp.Response handle(VeloHttp.Request session,
                                              ExecutorService toolExecutor,
                                              ExecutorService webExecutor) {
         try {
@@ -119,8 +118,8 @@ public class VeloWebPanel {
             if (uri == null) {
                 return null;
             }
-            boolean get = NanoHTTPD.Method.GET.equals(session.getMethod());
-            boolean post = NanoHTTPD.Method.POST.equals(session.getMethod());
+            boolean get = VeloHttp.Method.GET.equals(session.getMethod());
+            boolean post = VeloHttp.Method.POST.equals(session.getMethod());
             // velo28: Telegram web UI + its data API live here too.
             if (uri.startsWith("/api/tg/")) {
                 return VeloWebApi.handle(session, toolExecutor, webExecutor);
@@ -157,8 +156,8 @@ public class VeloWebPanel {
                         : e.getMessage());
                 return jsonResponse(err);
             } catch (Throwable ignored) {
-                return NanoHTTPD.newFixedLengthResponse(
-                        NanoHTTPD.Response.Status.INTERNAL_ERROR,
+                return VeloHttp.Response.newFixedLengthResponse(
+                        VeloHttp.Status.INTERNAL_ERROR,
                         "text/plain", "error");
             }
         }
@@ -212,8 +211,8 @@ public class VeloWebPanel {
         return o;
     }
 
-    private static NanoHTTPD.Response handleMcpToggle(
-            NanoHTTPD.IHTTPSession session) throws Exception {
+    private static VeloHttp.Response handleMcpToggle(
+            VeloHttp.Request session) throws Exception {
         JSONObject body = readJsonBody(session);
         boolean enabled = body.optBoolean("enabled", false);
         Context ctx = ApplicationLoader.applicationContext;
@@ -248,7 +247,7 @@ public class VeloWebPanel {
         return jsonResponse(settingsJson());
     }
 
-    private static NanoHTTPD.Response handleMcpRegenerate() throws Exception {
+    private static VeloHttp.Response handleMcpRegenerate() throws Exception {
         String token = VeloAiConfig.regenerateMcpToken();
         JSONObject o = settingsJson();
         o.put("token", token);
@@ -256,8 +255,8 @@ public class VeloWebPanel {
         return jsonResponse(o);
     }
 
-    private static NanoHTTPD.Response handleVeloAiSave(
-            NanoHTTPD.IHTTPSession session) throws Exception {
+    private static VeloHttp.Response handleVeloAiSave(
+            VeloHttp.Request session) throws Exception {
         JSONObject body = readJsonBody(session);
         boolean bubbleTouched = false;
         if (body.has("enabled")) {
@@ -288,8 +287,8 @@ public class VeloWebPanel {
         return jsonResponse(settingsJson());
     }
 
-    private static NanoHTTPD.Response handleMemory(
-            NanoHTTPD.IHTTPSession session) throws Exception {
+    private static VeloHttp.Response handleMemory(
+            VeloHttp.Request session) throws Exception {
         JSONObject body = readJsonBody(session);
         String action = body.optString("action", "");
         final String[] error = new String[1];
@@ -338,54 +337,26 @@ public class VeloWebPanel {
         }
     }
 
-    private static JSONObject readJsonBody(NanoHTTPD.IHTTPSession session)
+    private static JSONObject readJsonBody(VeloHttp.Request session)
             throws Exception {
-        long expected = -1;
-        String length = session.getHeaders().get("content-length");
-        if (length != null) {
-            try {
-                expected = Long.parseLong(length.trim());
-            } catch (NumberFormatException ignored) {
-            }
+        if (session.body.length > 1024 * 1024) {
+            throw new IOException("request body too large");
         }
-        InputStream in = session.getInputStream();
-        ByteArrayOutputStream out = new ByteArrayOutputStream();
-        byte[] buffer = new byte[16 * 1024];
-        long total = 0;
-        while (expected < 0 || total < expected) {
-            int want = buffer.length;
-            if (expected >= 0) {
-                want = (int) Math.min(buffer.length, expected - total);
-            }
-            int n = in.read(buffer, 0, want);
-            if (n < 0) {
-                break;
-            }
-            total += n;
-            if (total > 1024 * 1024) {
-                throw new IOException("request body too large");
-            }
-            out.write(buffer, 0, n);
-        }
-        String text = out.toString(StandardCharsets.UTF_8.name());
-        if (text.trim().isEmpty()) {
-            return new JSONObject();
-        }
-        return new JSONObject(text);
+        return session.jsonBody();
     }
 
-    static NanoHTTPD.Response assetBytes(byte[] bytes, String mime) {
-        return NanoHTTPD.newFixedLengthResponse(
-                NanoHTTPD.Response.Status.OK, mime,
+    static VeloHttp.Response assetBytes(byte[] bytes, String mime) {
+        return VeloHttp.Response.newFixedLengthResponse(
+                VeloHttp.Status.OK, mime,
                 new ByteArrayInputStream(bytes), bytes.length);
     }
 
-    static NanoHTTPD.Response jsonResponse(JSONObject body) {
+    static VeloHttp.Response jsonResponse(JSONObject body) {
         byte[] bytes = body.toString().getBytes(StandardCharsets.UTF_8);
         return assetBytes(bytes, "application/json");
     }
 
-    static NanoHTTPD.Response asset(String name, String mime)
+    static VeloHttp.Response asset(String name, String mime)
             throws IOException {
         byte[] bytes;
         try (InputStream in = ApplicationLoader.applicationContext
@@ -398,7 +369,7 @@ public class VeloWebPanel {
             }
             bytes = out.toByteArray();
         }
-        NanoHTTPD.Response response = assetBytes(bytes, mime);
+        VeloHttp.Response response = assetBytes(bytes, mime);
         response.addHeader("Cache-Control", "no-cache");
         return response;
     }

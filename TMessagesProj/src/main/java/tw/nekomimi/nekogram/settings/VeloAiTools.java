@@ -823,10 +823,21 @@ public class VeloAiTools {
     // switched.
     // ------------------------------------------------------------------
 
-    private static final java.util.concurrent.ConcurrentHashMap<Integer, Boolean>
+    // velo32: one in-flight dialog load per account, shared by every
+    // parallel caller. The load itself runs on a background thread, so
+    // a slow first load for one account never blocks commands for other
+    // accounts; callers wait only a bounded time for the shared load.
+    private static final java.util.concurrent.ConcurrentHashMap<Integer,
+            java.util.concurrent.CompletableFuture<Void>>
             WEB_DIALOGS_LOADING = new java.util.concurrent.ConcurrentHashMap<>();
     private static final java.util.concurrent.ConcurrentHashMap<Integer, Long>
             WEB_DIALOGS_NETWORK_TRIED = new java.util.concurrent.ConcurrentHashMap<>();
+    private static final java.util.concurrent.ExecutorService DIALOG_LOAD_POOL =
+            java.util.concurrent.Executors.newCachedThreadPool(r -> {
+                Thread t = new Thread(r, "VeloDialogLoad");
+                t.setDaemon(true);
+                return t;
+            });
 
     /** Loads this account's dialog list into memory if it is not there yet. */
     public static void ensureDialogsLoaded(int account, int folderId) {
@@ -835,31 +846,51 @@ public class VeloAiTools {
             if (!controller.getDialogs(folderId).isEmpty()) {
                 return;
             }
-            Boolean busy = WEB_DIALOGS_LOADING.putIfAbsent(account, Boolean.TRUE);
-            if (busy != null) {
-                waitForDialogs(controller, folderId, 12000);
-                return;
-            }
-            try {
-                // 1) The account's own SQLite cache. This is what the phone
-                //    shows after a restart, and it works for every account.
-                MessagesStorage.getInstance(account).getDialogs(
-                        folderId, 0, 100, folderId == 0);
-                waitForDialogs(controller, folderId, 6000);
-                // 2) Only if the cache is really empty (brand-new account),
-                //    ask the server, at most once a minute per account.
-                if (controller.getDialogs(folderId).isEmpty()) {
-                    Long tried = WEB_DIALOGS_NETWORK_TRIED.get(account);
-                    if (tried == null
-                            || System.currentTimeMillis() - tried > 60000) {
-                        WEB_DIALOGS_NETWORK_TRIED.put(account,
-                                System.currentTimeMillis());
-                        controller.loadDialogs(folderId, 0, 100, false);
-                        waitForDialogs(controller, folderId, 9000);
+            java.util.concurrent.CompletableFuture<Void> mine =
+                    new java.util.concurrent.CompletableFuture<>();
+            java.util.concurrent.CompletableFuture<Void> existing =
+                    WEB_DIALOGS_LOADING.putIfAbsent(account, mine);
+            java.util.concurrent.CompletableFuture<Void> load =
+                    existing != null ? existing : mine;
+            if (existing == null) {
+                DIALOG_LOAD_POOL.execute(() -> {
+                    try {
+                        // 1) The account's own SQLite cache. This is what
+                        //    the phone shows after a restart, and it works
+                        //    for every account.
+                        MessagesStorage.getInstance(account).getDialogs(
+                                folderId, 0, 100, folderId == 0);
+                        waitForDialogs(controller, folderId, 6000);
+                        // 2) Only if the cache is really empty (brand-new
+                        //    account), ask the server, at most once a
+                        //    minute per account.
+                        if (controller.getDialogs(folderId).isEmpty()) {
+                            Long tried = WEB_DIALOGS_NETWORK_TRIED.get(account);
+                            if (tried == null
+                                    || System.currentTimeMillis() - tried > 60000) {
+                                WEB_DIALOGS_NETWORK_TRIED.put(account,
+                                        System.currentTimeMillis());
+                                controller.loadDialogs(folderId, 0, 100, false);
+                                waitForDialogs(controller, folderId, 9000);
+                            }
+                        }
+                    } catch (Throwable e) {
+                        FileLog.e(e);
+                    } finally {
+                        WEB_DIALOGS_LOADING.remove(account, mine);
+                        mine.complete(null);
                     }
-                }
-            } finally {
-                WEB_DIALOGS_LOADING.remove(account);
+                });
+            }
+            // Bounded wait on the shared load: storage loads normally
+            // finish well inside this; a stuck network load must not
+            // hold a command thread (the load keeps running and the
+            // next request sees the result).
+            try {
+                load.get(4000, TimeUnit.MILLISECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            } catch (Throwable ignored) {
             }
         } catch (Throwable e) {
             FileLog.e(e);
@@ -874,7 +905,7 @@ public class VeloAiTools {
                 if (!controller.getDialogs(folderId).isEmpty()) {
                     return;
                 }
-                Thread.sleep(120);
+                Thread.sleep(60);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 return;
@@ -887,7 +918,52 @@ public class VeloAiTools {
      * controller: memory, then the local database, then the network.
      * Returns null only when the account really cannot see that peer.
      */
+    // velo32: parallel avatar/media requests for the same peer share
+    // one storage/network resolution instead of stampeding Telegram.
+    private static final java.util.concurrent.ConcurrentHashMap<String,
+            java.util.concurrent.CompletableFuture<TLObject>>
+            PEER_LOADING = new java.util.concurrent.ConcurrentHashMap<>();
+
     public static TLObject ensurePeer(int account, long dialogId) {
+        if (dialogId == 0) {
+            return null;
+        }
+        try {
+            TLObject cached = MessagesController.getInstance(account)
+                    .getUserOrChat(dialogId);
+            if (cached != null) {
+                return cached;
+            }
+        } catch (Throwable ignored) {
+        }
+        String key = account + ":" + dialogId;
+        java.util.concurrent.CompletableFuture<TLObject> mine =
+                new java.util.concurrent.CompletableFuture<>();
+        java.util.concurrent.CompletableFuture<TLObject> existing =
+                PEER_LOADING.putIfAbsent(key, mine);
+        if (existing != null) {
+            try {
+                return existing.get(15, TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return null;
+            } catch (Throwable e) {
+                return null;
+            }
+        }
+        try {
+            TLObject result = ensurePeerInternal(account, dialogId);
+            mine.complete(result);
+            return result;
+        } finally {
+            PEER_LOADING.remove(key, mine);
+            if (!mine.isDone()) {
+                mine.complete(null);
+            }
+        }
+    }
+
+    private static TLObject ensurePeerInternal(int account, long dialogId) {
         if (dialogId == 0) {
             return null;
         }
@@ -1626,7 +1702,7 @@ public class VeloAiTools {
     }
 
     /** Runs code on the UI thread and waits (agent thread only; never call from the UI thread). */
-    private static boolean runOnUiAndWait(Runnable r, int timeoutSeconds) {
+    public static boolean runOnUiAndWait(Runnable r, int timeoutSeconds) {
         if (Thread.currentThread().isInterrupted()) {
             return false;
         }
@@ -3360,7 +3436,16 @@ public class VeloAiTools {
         return sendSync(account, req, 25);
     }
 
-    private static TLRPC.InputPeer inputPeerForDialog(int account, long did) {
+    /** velo32: push one dialog filter to the server; error text or null. */
+    public static String pushDialogFilter(int account,
+                                          MessagesController.DialogFilter filter) {
+        SyncResult result = pushFilterToServer(account, filter);
+        return result.error == null ? null
+                : (result.error.text == null ? "server rejected the folder"
+                        : result.error.text);
+    }
+
+    public static TLRPC.InputPeer inputPeerForDialog(int account, long did) {
         if (DialogObject.isEncryptedDialog(did)) {
             return null;
         }

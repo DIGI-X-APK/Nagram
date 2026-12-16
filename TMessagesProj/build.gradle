@@ -37,8 +37,8 @@ idea {
     }
 }
 
-def verName = APP_VERSION_NAME + "-velo31"
-def verCode = 1293
+def verName = APP_VERSION_NAME + "-velo32"
+def verCode = 1294
 
 
 def officialVer = APP_VERSION_NAME
@@ -434,6 +434,12 @@ dependencies {
     implementation "io.ktor:ktor-client-content-negotiation:3.3.0"
     implementation "io.ktor:ktor-serialization-kotlinx-json-jvm:3.3.0"
     implementation "io.ktor:ktor-client-logging:3.3.0"
+    // velo32 phone server: Ktor CIO replaces NanoHTTPD for the
+    // VeloGram LAN API/MCP server (async, pure Kotlin, no native libs;
+    // same 3.3.0 as the Ktor client above). NanoHTTPD stays only for
+    // upstream ChromecastFileServer.
+    implementation "io.ktor:ktor-server-core:3.3.0"
+    implementation "io.ktor:ktor-server-cio:3.3.0"
 
     implementation "cn.hutool:hutool-core:5.8.42"
     implementation "cn.hutool:hutool-crypto:5.8.42"

@@ -6,6 +6,8 @@ import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
 import android.net.wifi.WifiManager;
+import android.content.pm.ServiceInfo;
+import android.os.Build;
 import android.os.IBinder;
 import android.os.PowerManager;
 
@@ -74,7 +76,15 @@ public class VeloMcpService extends Service {
             FileLog.e(e);
         }
         try {
-            startForeground(NOTIFICATION_ID, buildNotification(error));
+            // specialUse (manifest-declared): unlike dataSync it is not
+            // capped at ~6 h/day on Android 15+, which matters for a
+            // LAN bridge the owner leaves on with the phone locked.
+            if (Build.VERSION.SDK_INT >= 34) {
+                startForeground(NOTIFICATION_ID, buildNotification(error),
+                        ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
+            } else {
+                startForeground(NOTIFICATION_ID, buildNotification(error));
+            }
         } catch (Throwable e) {
             FileLog.e(e);
         }

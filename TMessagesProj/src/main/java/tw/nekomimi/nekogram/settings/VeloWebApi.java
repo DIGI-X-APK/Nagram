@@ -7,7 +7,6 @@ import org.telegram.messenger.FileLoader;
 import org.telegram.messenger.FileLog;
 import org.telegram.messenger.ImageLocation;
 import org.telegram.messenger.MessagesController;
-import org.telegram.messenger.MessagesStorage;
 import org.telegram.messenger.UserConfig;
 import org.telegram.tgnet.TLObject;
 import org.telegram.tgnet.TLRPC;
@@ -29,26 +28,27 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 
-import fi.iki.elonen.NanoHTTPD;
 
 import tw.nekomimi.nekogram.utils.CountryUtil;
 
 /**
  * Telegram web UI data API (velo28) on the same 0.0.0.0:9010 server.
  * Sessions stay on the phone; the browser is only a remote control.
- * Every Telegram action runs through {@link VeloMcpTools#callDataTool}
- * on the single MCP tool thread with all velo26 safety locks on
+ * Tool actions run through {@link VeloMcpTools#callDataTool}
+ * with all velo26 safety locks on
  * (explicit targets only, confirm=true for destructive calls, no
  * screenshot-to-chat path at all). The phone screen is never touched:
  * UI-control tools and switch_account are not in the allowlist — the
  * web account is chosen per request via the account parameter.
  *
- * Routes:
+ * Routes handled here:
  *   GET  /api/tg/accounts             all accounts + unread totals
- *   GET  /api/tg/avatar?account=&id=  profile photo bytes (or 404)
- *   GET  /api/tg/media?account=&chat=&message_id=&download=1
- *   GET  /api/tg/changes?account=&since=&wait=&dialog=  (long-poll)
- *   POST /api/tg/tool {name, args}    allowlisted data tools only
+ *   GET  /api/tg/avatar?account=&id=  profile photo bytes (media lane)
+ *   GET  /api/tg/media?account=&chat=&message_id=&download=1 (Range,
+ *        progressive growing-file streaming, media lane)
+ *   POST /api/tg/tool {account?, name, arguments|args}
+ *        allowlisted data tools only, 45 s timeout
+ * All other /api/tg/* contract routes delegate to {@link VeloPhoneApi}.
  */
 public class VeloWebApi {
 
@@ -128,13 +128,13 @@ public class VeloWebApi {
         }
     }
 
-    public static NanoHTTPD.Response handle(NanoHTTPD.IHTTPSession session,
+    public static VeloHttp.Response handle(VeloHttp.Request session,
                                              ExecutorService toolExecutor,
                                              ExecutorService webExecutor) {
         try {
             String uri = session.getUri();
-            boolean get = NanoHTTPD.Method.GET.equals(session.getMethod());
-            boolean post = NanoHTTPD.Method.POST.equals(session.getMethod());
+            boolean get = VeloHttp.Method.GET.equals(session.getMethod());
+            boolean post = VeloHttp.Method.POST.equals(session.getMethod());
             switch (uri) {
                 case "/api/tg/accounts":
                     return get ? accountsResponse(session) : null;
@@ -142,12 +142,12 @@ public class VeloWebApi {
                     return get ? avatarResponse(session) : null;
                 case "/api/tg/media":
                     return get ? mediaResponse(session) : null;
-                case "/api/tg/changes":
-                    return get ? changesResponse(session) : null;
                 case "/api/tg/tool":
                     return post ? toolResponse(session, webExecutor) : null;
                 default:
-                    return null;
+                    // velo32 contract endpoints (dialogs/history/send/
+                    // changes/...); null keeps the old 404 behaviour.
+                    return VeloPhoneApi.handle(session);
             }
         } catch (Throwable e) {
             FileLog.e(e);
@@ -156,10 +156,13 @@ public class VeloWebApi {
                 err.put("ok", false);
                 err.put("error", e.getMessage() == null ? "failed"
                         : e.getMessage());
-                return VeloWebPanel.jsonResponse(err);
+                // Real error status: the laptop adapter treats HTTP
+                // 200 as success even when ok=false.
+                return VeloHttp.Response.json(
+                        VeloHttp.Status.INTERNAL_ERROR, err);
             } catch (Throwable ignored) {
-                return NanoHTTPD.newFixedLengthResponse(
-                        NanoHTTPD.Response.Status.INTERNAL_ERROR,
+                return VeloHttp.Response.newFixedLengthResponse(
+                        VeloHttp.Status.INTERNAL_ERROR,
                         "text/plain", "error");
             }
         }
@@ -172,8 +175,8 @@ public class VeloWebApi {
     private static volatile JSONObject accountsCache;
     private static volatile long accountsCacheAt;
 
-    private static NanoHTTPD.Response accountsResponse(
-            NanoHTTPD.IHTTPSession session) throws Exception {
+    private static VeloHttp.Response accountsResponse(
+            VeloHttp.Request session) throws Exception {
         long now = System.currentTimeMillis();
         JSONObject cached = accountsCache;
         if (cached == null || now - accountsCacheAt > 2500) {
@@ -229,6 +232,12 @@ public class VeloWebApi {
             }
             o.put("unread", unread);
             o.put("mentions", mentions);
+            // velo32 contract names (legacy fields above stay).
+            o.put("user_id", self == null ? 0 : self.id);
+            o.put("unread_total", unread);
+            o.put("has_photo", self != null && self.photo != null
+                    && !(self.photo
+                            instanceof TLRPC.TL_userProfilePhotoEmpty));
             list.put(o);
         }
         JSONObject out = new JSONObject();
@@ -242,14 +251,21 @@ public class VeloWebApi {
     // Generic allowlisted tool execution (parallel web pool, cached reads)
     // ------------------------------------------------------------------
 
-    private static NanoHTTPD.Response toolResponse(
-            NanoHTTPD.IHTTPSession session, ExecutorService webExecutor)
+    private static VeloHttp.Response toolResponse(
+            VeloHttp.Request session, ExecutorService webExecutor)
             throws Exception {
         JSONObject body = readJsonBody(session, MAX_TOOL_BODY_BYTES);
         String name = body.optString("name", "");
         JSONObject args = body.optJSONObject("args");
         if (args == null) {
+            args = body.optJSONObject("arguments");
+        }
+        if (args == null) {
             args = new JSONObject();
+        }
+        if (body.has("account") && !args.has("account")) {
+            args.put("account", body.optInt("account",
+                    UserConfig.selectedAccount));
         }
         if (!ALLOWED_TOOLS.contains(name)) {
             JSONObject err = new JSONObject();
@@ -332,44 +348,11 @@ public class VeloWebApi {
     }
 
     // ------------------------------------------------------------------
-    // Live changes (long-poll)
-    // ------------------------------------------------------------------
-
-    private static NanoHTTPD.Response changesResponse(
-            NanoHTTPD.IHTTPSession session) throws Exception {
-        Map<String, String> parms = session.getParms();
-        int account = parseInt(parms.get("account"),
-                UserConfig.selectedAccount);
-        long since = parseLong(parms.get("since"), -1);
-        long wait = parseLong(parms.get("wait"), 12000);
-        if (wait < 0) {
-            wait = 0;
-        }
-        if (wait > 15000) {
-            wait = 15000;
-        }
-        long dialogId = parseLong(parms.get("dialog"), 0);
-        long version = since < 0
-                ? VeloWebEvents.version(account)
-                : VeloWebEvents.awaitChange(account, since, wait);
-        JSONObject out = new JSONObject();
-        out.put("ok", true);
-        out.put("version", version);
-        out.put("changed", since >= 0 && version != since);
-        JSONArray typing = new JSONArray();
-        for (String name : VeloWebEvents.typingNames(account, dialogId)) {
-            typing.put(name);
-        }
-        out.put("typing", typing);
-        return VeloWebPanel.jsonResponse(out);
-    }
-
-    // ------------------------------------------------------------------
     // Avatar + media files
     // ------------------------------------------------------------------
 
-    private static NanoHTTPD.Response avatarResponse(
-            NanoHTTPD.IHTTPSession session) throws Exception {
+    private static VeloHttp.Response avatarResponse(
+            VeloHttp.Request session) throws Exception {
         Map<String, String> parms = session.getParms();
         int account = parseInt(parms.get("account"),
                 UserConfig.selectedAccount);
@@ -406,10 +389,11 @@ public class VeloWebApi {
                 ImageLocation imageLocation =
                         ImageLocation.getForUserOrChat(account, object,
                                 ImageLocation.TYPE_SMALL);
-                loader.loadFile(imageLocation, object, null, 0, 1);
+                loader.loadFile(imageLocation, object, null,
+                                FileLoader.PRIORITY_HIGH, 1);
             } catch (Throwable ignored) {
             }
-            file = waitForFile(file, 0, 8000);
+            file = waitForFile(file, 0, 4000);
         }
         if (file == null || !file.isFile() || file.length() == 0) {
             // Photo exists on Telegram but is not on disk yet (or this
@@ -424,21 +408,33 @@ public class VeloWebApi {
             "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=",
             android.util.Base64.DEFAULT);
 
-    private static NanoHTTPD.Response transparentPng(
-            NanoHTTPD.IHTTPSession session) {
-        NanoHTTPD.Response response = NanoHTTPD.newFixedLengthResponse(
-                NanoHTTPD.Response.Status.OK, "image/png",
+    private static VeloHttp.Response transparentPng(
+            VeloHttp.Request session) {
+        VeloHttp.Response response = VeloHttp.Response.newFixedLengthResponse(
+                VeloHttp.Status.OK, "image/png",
                 new ByteArrayInputStream(TRANSPARENT_PNG),
                 TRANSPARENT_PNG.length);
         response.addHeader("Cache-Control", "no-store");
         return response;
     }
 
+    private static final int MEDIA_SLOT_COUNT = 4;
     private static final java.util.concurrent.Semaphore MEDIA_SLOTS =
-            new java.util.concurrent.Semaphore(4);
+            new java.util.concurrent.Semaphore(MEDIA_SLOT_COUNT);
+    private static final java.util.concurrent.atomic.AtomicInteger
+            MEDIA_WAITING = new java.util.concurrent.atomic.AtomicInteger(0);
 
-    private static NanoHTTPD.Response mediaResponse(
-            NanoHTTPD.IHTTPSession session) throws Exception {
+    /** Queue state the UI can show instead of a dead spinner. */
+    private static JSONObject mediaQueueJson() throws Exception {
+        JSONObject queue = new JSONObject();
+        queue.put("active", MEDIA_SLOT_COUNT - MEDIA_SLOTS.availablePermits());
+        queue.put("waiting", MEDIA_WAITING.get());
+        queue.put("slots", MEDIA_SLOT_COUNT);
+        return queue;
+    }
+
+    private static VeloHttp.Response mediaResponse(
+            VeloHttp.Request session) throws Exception {
         Map<String, String> parms = session.getParms();
         int account = parseInt(parms.get("account"),
                 UserConfig.selectedAccount);
@@ -447,13 +443,13 @@ public class VeloWebApi {
         boolean download = "1".equals(parms.get("download"));
         boolean thumb = "1".equals(parms.get("thumb"));
         if (chatId == 0 || messageId == 0 || !validAccount(account)) {
-            return errorResponse(NanoHTTPD.Response.Status.BAD_REQUEST,
+            return errorResponse(VeloHttp.Status.BAD_REQUEST,
                     "account, chat and message_id are required");
         }
         TLRPC.Message message = VeloAiTools.loadMessageForWeb(
                 account, chatId, messageId);
         if (message == null || message.media == null) {
-            return errorResponse(NanoHTTPD.Response.Status.NOT_FOUND,
+            return errorResponse(VeloHttp.Status.NOT_FOUND,
                     "message is not visible to this account");
         }
         TLRPC.MessageMedia media = message.media;
@@ -476,6 +472,21 @@ public class VeloWebApi {
                 media = docHolder;
             }
         }
+        if (media.game != null) {
+            if (media.game.photo != null) {
+                TLRPC.TL_messageMediaPhoto photoHolder =
+                        new TLRPC.TL_messageMediaPhoto();
+                photoHolder.photo = media.game.photo;
+                photoHolder.flags |= 1;
+                media = photoHolder;
+            } else if (media.game.document != null) {
+                TLRPC.TL_messageMediaDocument docHolder =
+                        new TLRPC.TL_messageMediaDocument();
+                docHolder.document = media.game.document;
+                docHolder.flags |= 1;
+                media = docHolder;
+            }
+        }
         FileLoader loader = FileLoader.getInstance(account);
         File file = null;
         long expected = 0;
@@ -489,7 +500,7 @@ public class VeloWebApi {
             TLRPC.PhotoSize best = FileLoader
                     .getClosestPhotoSizeWithSize(media.photo.sizes, 1280);
             if (best == null) {
-                return errorResponse(NanoHTTPD.Response.Status.NOT_FOUND,
+                return errorResponse(VeloHttp.Status.NOT_FOUND,
                         "no photo size");
             }
             file = loader.getPathToAttach(best, true);
@@ -505,7 +516,7 @@ public class VeloWebApi {
                         : FileLoader.getClosestPhotoSizeWithSize(
                                 document.thumbs, 320);
                 if (size == null) {
-                    return errorResponse(NanoHTTPD.Response.Status.NOT_FOUND,
+                    return errorResponse(VeloHttp.Status.NOT_FOUND,
                             "no thumbnail for this file");
                 }
                 file = loader.getPathToAttach(size, true);
@@ -529,11 +540,11 @@ public class VeloWebApi {
                 }
             }
         } else {
-            return errorResponse(NanoHTTPD.Response.Status.NOT_FOUND,
+            return errorResponse(VeloHttp.Status.NOT_FOUND,
                     "unsupported media kind");
         }
         if (file == null) {
-            return errorResponse(NanoHTTPD.Response.Status.NOT_FOUND,
+            return errorResponse(VeloHttp.Status.NOT_FOUND,
                     "no file path for this media");
         }
         if (mime == null || mime.isEmpty()) {
@@ -555,12 +566,22 @@ public class VeloWebApi {
         // is looking at it) and stream the file while it grows, so the
         // first byte is served immediately instead of after the whole
         // download. Slow files never hold an API command thread: this
-        // runs on the HTTP connection's own thread and is capped by
-        // MEDIA_SLOTS.
-        if (!MEDIA_SLOTS.tryAcquire(3, TimeUnit.SECONDS)) {
-            NanoHTTPD.Response busy = NanoHTTPD.newFixedLengthResponse(
-                    NanoHTTPD.Response.Status.SERVICE_UNAVAILABLE,
-                    "text/plain", "media queue is busy; retry");
+        // runs on the media lane and is capped by MEDIA_SLOTS.
+        MEDIA_WAITING.incrementAndGet();
+        boolean slotAcquired;
+        try {
+            slotAcquired = MEDIA_SLOTS.tryAcquire(3, TimeUnit.SECONDS);
+        } finally {
+            MEDIA_WAITING.decrementAndGet();
+        }
+        if (!slotAcquired) {
+            JSONObject busyBody = new JSONObject();
+            busyBody.put("ok", false);
+            busyBody.put("error", "media queue is busy; retry");
+            busyBody.put("retry_after", 3);
+            busyBody.put("queue", mediaQueueJson());
+            VeloHttp.Response busy = VeloHttp.Response.json(
+                    VeloHttp.Status.SERVICE_UNAVAILABLE, busyBody);
             busy.addHeader("Retry-After", "3");
             return busy;
         }
@@ -576,14 +597,17 @@ public class VeloWebApi {
                 }
             } catch (Throwable ignored) {
             }
-            File ready = waitForFile(file, expected, 3000);
+            // velo32: if bytes already exist, stream them now while
+            // the file grows; only wait briefly for the first byte.
+            File ready = file.isFile() && file.length() > 0 ? file
+                    : waitForFile(file, 0, 1500);
             long total = expected > 0 ? expected
                     : (ready != null ? ready.length() : file.length());
             if (total <= 0) {
-                return errorResponse(NanoHTTPD.Response.Status.ACCEPTED,
+                return errorResponse(VeloHttp.Status.ACCEPTED,
                         "file is still downloading on the phone; retry");
             }
-            NanoHTTPD.Response streamed = growingResponse(
+            VeloHttp.Response streamed = growingResponse(
                     session, file, total, mime, disposition);
             acquired = false;
             return streamed;
@@ -600,45 +624,58 @@ public class VeloWebApi {
      * stall timeout) instead of returning the first byte only after the
      * complete download. Range is honoured, so a video can seek and resume.
      */
-    private static NanoHTTPD.Response growingResponse(
-            NanoHTTPD.IHTTPSession session, File file, long total,
+    private static VeloHttp.Response growingResponse(
+            VeloHttp.Request session, File file, long total,
             String mime, String disposition) throws Exception {
         long start = 0;
+        long end = total - 1;
         String range = session.getHeaders().get("range");
         if (range != null && range.startsWith("bytes=")) {
             String spec = range.substring(6).trim();
             int dash = spec.indexOf('-');
-            if (dash > 0) {
+            if (dash >= 0) {
                 try {
-                    start = Long.parseLong(spec.substring(0, dash).trim());
+                    String from = spec.substring(0, dash).trim();
+                    String to = spec.substring(dash + 1).trim();
+                    if (from.isEmpty()) {
+                        long suffix = Long.parseLong(to);
+                        start = Math.max(0, total - suffix);
+                    } else {
+                        start = Long.parseLong(from);
+                        if (!to.isEmpty()) {
+                            end = Math.min(total - 1, Long.parseLong(to));
+                        }
+                    }
                 } catch (NumberFormatException ignored) {
                     start = 0;
+                    end = total - 1;
                 }
             }
         }
-        if (start < 0 || start >= total) {
+        if (start < 0 || start >= total || end < start) {
             start = 0;
+            end = total - 1;
         }
         final RandomAccessFile raf;
         try {
             raf = new RandomAccessFile(file, "r");
             raf.seek(start);
         } catch (IOException e) {
-            return errorResponse(NanoHTTPD.Response.Status.ACCEPTED,
+            return errorResponse(VeloHttp.Status.ACCEPTED,
                     "file is not on disk yet; retry");
         }
         GrowingFileInputStream body = new GrowingFileInputStream(
-                raf, total, 30000);
-        NanoHTTPD.Response response;
-        if (start > 0) {
-            response = NanoHTTPD.newFixedLengthResponse(
-                    NanoHTTPD.Response.Status.PARTIAL_CONTENT, mime, body,
-                    total - start);
+                raf, end + 1, 30000);
+        VeloHttp.Response response;
+        if (start > 0 || end < total - 1) {
+            response = VeloHttp.Response.newFixedLengthResponse(
+                    VeloHttp.Status.PARTIAL_CONTENT, mime, body,
+                    end - start + 1);
             response.addHeader("Content-Range",
-                    "bytes " + start + "-" + (total - 1) + "/" + total);
+                    "bytes " + start + "-" + end + "/" + total);
         } else {
-            response = NanoHTTPD.newFixedLengthResponse(
-                    NanoHTTPD.Response.Status.OK, mime, body, total);
+            response = VeloHttp.Response.newFixedLengthResponse(
+                    VeloHttp.Status.OK, mime, body, total);
         }
         response.addHeader("Accept-Ranges", "bytes");
         response.addHeader("Cache-Control", "no-store");
@@ -755,8 +792,8 @@ public class VeloWebApi {
                 ? file : null;
     }
 
-    private static NanoHTTPD.Response fileResponse(
-            NanoHTTPD.IHTTPSession session, File file, String mime,
+    private static VeloHttp.Response fileResponse(
+            VeloHttp.Request session, File file, String mime,
             String disposition) throws IOException {
         long length = file.length();
         // velo29: stable validator + long cache, so the browser stops
@@ -771,8 +808,8 @@ public class VeloWebApi {
                 : "private, max-age=86400";
         String ifNoneMatch = session.getHeaders().get("if-none-match");
         if (ifNoneMatch != null && ifNoneMatch.equals(etag)) {
-            NanoHTTPD.Response notModified = NanoHTTPD.newFixedLengthResponse(
-                    NanoHTTPD.Response.Status.NOT_MODIFIED, mime, "");
+            VeloHttp.Response notModified = VeloHttp.Response.newFixedLengthResponse(
+                    VeloHttp.Status.NOT_MODIFIED, mime, "");
             notModified.addHeader("ETag", etag);
             notModified.addHeader("Cache-Control", cacheControl);
             return notModified;
@@ -814,20 +851,20 @@ public class VeloWebApi {
                 in.close();
             } catch (Throwable ignored) {
             }
-            return NanoHTTPD.newFixedLengthResponse(
-                    NanoHTTPD.Response.Status.BAD_REQUEST,
+            return VeloHttp.Response.newFixedLengthResponse(
+                    VeloHttp.Status.BAD_REQUEST,
                     "text/plain", "range not satisfiable");
         }
-        NanoHTTPD.Response response;
+        VeloHttp.Response response;
         if (partial) {
-            response = NanoHTTPD.newFixedLengthResponse(
-                    NanoHTTPD.Response.Status.PARTIAL_CONTENT, mime, in,
+            response = VeloHttp.Response.newFixedLengthResponse(
+                    VeloHttp.Status.PARTIAL_CONTENT, mime, in,
                     end - start + 1);
             response.addHeader("Content-Range",
                     "bytes " + start + "-" + end + "/" + length);
         } else {
-            response = NanoHTTPD.newFixedLengthResponse(
-                    NanoHTTPD.Response.Status.OK, mime, in, length);
+            response = VeloHttp.Response.newFixedLengthResponse(
+                    VeloHttp.Status.OK, mime, in, length);
         }
         response.addHeader("ETag", etag);
         response.addHeader("Cache-Control", cacheControl);
@@ -855,37 +892,35 @@ public class VeloWebApi {
         }
     }
 
-    private static NanoHTTPD.Response jsonResponseFor(
-            NanoHTTPD.IHTTPSession session, JSONObject body)
+    private static VeloHttp.Response jsonResponseFor(
+            VeloHttp.Request session, JSONObject body)
             throws Exception {
         byte[] bytes = body.toString().getBytes(StandardCharsets.UTF_8);
         String etag = "\"" + bytes.length + "-"
                 + Integer.toHexString(java.util.Arrays.hashCode(bytes)) + "\"";
-        // velo30: NanoHTTPD already gzips text/json bodies when the client
-        // accepts gzip (and sets Content-Encoding + chunked itself).
-        // Compressing here as well produced a double-gzipped body with a
-        // duplicate Content-Encoding header, which Chrome reports as
-        // net::ERR_INVALID_HTTP_RESPONSE.
+        // velo32: gzip is applied once, centrally, by VeloRouter for
+        // text/JSON bodies when the client accepts it. Compressing here
+        // as well would double-gzip the body.
         return bytesResponse(session, bytes,
                 "application/json; charset=utf-8", etag, "no-cache");
     }
 
-    private static NanoHTTPD.Response bytesResponse(
-            NanoHTTPD.IHTTPSession session, byte[] data, String mime,
+    private static VeloHttp.Response bytesResponse(
+            VeloHttp.Request session, byte[] data, String mime,
             String etag, String cacheControl) throws IOException {
         String ifNoneMatch = session.getHeaders().get("if-none-match");
         if (etag != null && ifNoneMatch != null && ifNoneMatch.equals(etag)) {
             // A 304 must not be auto-gzipped either: an empty body with a
             // text/json mime would still get a chunked gzip stream.
-            NanoHTTPD.Response notModified = NanoHTTPD.newFixedLengthResponse(
-                    NanoHTTPD.Response.Status.NOT_MODIFIED,
+            VeloHttp.Response notModified = VeloHttp.Response.newFixedLengthResponse(
+                    VeloHttp.Status.NOT_MODIFIED,
                     "application/octet-stream", "");
             notModified.addHeader("ETag", etag);
             notModified.addHeader("Cache-Control", cacheControl);
             return notModified;
         }
-        NanoHTTPD.Response response = NanoHTTPD.newFixedLengthResponse(
-                NanoHTTPD.Response.Status.OK, mime,
+        VeloHttp.Response response = VeloHttp.Response.newFixedLengthResponse(
+                VeloHttp.Status.OK, mime,
                 new ByteArrayInputStream(data), data.length);
         if (etag != null) {
             response.addHeader("ETag", etag);
@@ -895,13 +930,13 @@ public class VeloWebApi {
         return response;
     }
 
-    private static NanoHTTPD.Response errorResponse(
-            NanoHTTPD.Response.Status status, String message) throws Exception {
+    private static VeloHttp.Response errorResponse(
+            VeloHttp.Status status, String message) throws Exception {
         JSONObject err = new JSONObject();
         err.put("ok", false);
         err.put("error", message);
         byte[] bytes = err.toString().getBytes(StandardCharsets.UTF_8);
-        NanoHTTPD.Response response = NanoHTTPD.newFixedLengthResponse(
+        VeloHttp.Response response = VeloHttp.Response.newFixedLengthResponse(
                 status, "application/json",
                 new java.io.ByteArrayInputStream(bytes), bytes.length);
         return response;
@@ -963,42 +998,11 @@ public class VeloWebApi {
         }
     }
 
-    private static JSONObject readJsonBody(NanoHTTPD.IHTTPSession session,
+    private static JSONObject readJsonBody(VeloHttp.Request session,
                                             int maxBytes) throws Exception {
-        long expected = -1;
-        String length = session.getHeaders().get("content-length");
-        if (length != null) {
-            try {
-                expected = Long.parseLong(length.trim());
-                if (expected > maxBytes) {
-                    throw new IOException("request body too large");
-                }
-            } catch (NumberFormatException ignored) {
-            }
+        if (session.body.length > maxBytes) {
+            throw new IOException("request body too large");
         }
-        InputStream in = session.getInputStream();
-        ByteArrayOutputStream out = new ByteArrayOutputStream();
-        byte[] buffer = new byte[64 * 1024];
-        long total = 0;
-        while (expected < 0 || total < expected) {
-            int want = buffer.length;
-            if (expected >= 0) {
-                want = (int) Math.min(buffer.length, expected - total);
-            }
-            int n = in.read(buffer, 0, want);
-            if (n < 0) {
-                break;
-            }
-            total += n;
-            if (total > maxBytes) {
-                throw new IOException("request body too large");
-            }
-            out.write(buffer, 0, n);
-        }
-        String text = out.toString(StandardCharsets.UTF_8.name());
-        if (text.trim().isEmpty()) {
-            return new JSONObject();
-        }
-        return new JSONObject(text);
+        return session.jsonBody();
     }
 }
