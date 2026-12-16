@@ -602,7 +602,7 @@ public class VeloWebApi {
      */
     private static NanoHTTPD.Response growingResponse(
             NanoHTTPD.IHTTPSession session, File file, long total,
-            String mime, String disposition) throws IOException {
+            String mime, String disposition) throws Exception {
         long start = 0;
         String range = session.getHeaders().get("range");
         if (range != null && range.startsWith("bytes=")) {
