@@ -376,12 +376,22 @@ public class ApplicationLoader extends Application {
         AndroidUtilities.runOnUIThread(() -> Utilities.globalQueue.postRunnable(
                 () -> org.telegram.utils.twidget.WidgetSandboxSession.prewarmEngine(applicationContext)), 3000);
 
-        // [VELO-AI] The bubble is a foreground service: it dies with the app
-        // process, so re-apply the saved preference on every app start.
-        // applyBubble() itself stays silent when overlay permission is denied.
+        // [VELO-AI] Re-apply the saved bubble preference on every app start
+        // (velo27: the old in-app settings page is gone; the web panel owns
+        // the toggles now, the bubble simply re-reads its preference).
         try {
-            tw.nekomimi.nekogram.settings.VeloAiSettingsActivity.applyBubble(
-                    tw.nekomimi.nekogram.settings.VeloAiConfig.isBubbleEnabled());
+            tw.nekomimi.nekogram.settings.VeloAiBubble.refreshVisibility();
+        } catch (Throwable e) {
+            FileLog.e(e);
+        }
+        // [VELO-MCP] velo27: if the web/MCP server was left on, bring it
+        // back after a process restart instead of dying silently.
+        try {
+            if (tw.nekomimi.nekogram.settings.VeloAiConfig.isMcpEnabled()
+                    && !tw.nekomimi.nekogram.settings.VeloMcpServer.isRunning()) {
+                tw.nekomimi.nekogram.settings.VeloMcpService.start(
+                        applicationContext);
+            }
         } catch (Throwable e) {
             FileLog.e(e);
         }

@@ -54,6 +54,10 @@ public class VeloMcpServer extends NanoHTTPD {
     private static volatile boolean running;
     private static volatile String lastError = "";
     private static volatile String sessionId = "";
+    // velo27 web panel: lightweight MCP client stats for the panel page.
+    private static volatile int mcpRequestCount;
+    private static volatile String lastClientIp = "";
+    private static volatile long lastClientTime;
 
     private final ExecutorService toolExecutor;
 
@@ -118,6 +122,24 @@ public class VeloMcpServer extends NanoHTTPD {
         return lastError == null ? "" : lastError;
     }
 
+    public static int getMcpRequestCount() {
+        return mcpRequestCount;
+    }
+
+    public static String getLastClientIp() {
+        return lastClientIp == null ? "" : lastClientIp;
+    }
+
+    public static long getLastClientTime() {
+        return lastClientTime;
+    }
+
+    private static void noteMcpClient(String remoteAddress) {
+        mcpRequestCount++;
+        lastClientIp = remoteAddress == null ? "" : remoteAddress;
+        lastClientTime = System.currentTimeMillis();
+    }
+
     @Override
     public void stop() {
         super.stop();
@@ -156,6 +178,15 @@ public class VeloMcpServer extends NanoHTTPD {
     @Override
     public Response serve(IHTTPSession session) {
         try {
+            String uri0 = session.getUri();
+            // velo27: the web settings panel (and its /api/settings
+            // routes) live on this same server/port. The panel has no
+            // login by the owner's explicit order (trusted LAN only);
+            // /mcp below keeps its Bearer-token auth unchanged.
+            Response web = VeloWebPanel.handle(session, toolExecutor);
+            if (web != null) {
+                return web;
+            }
             // GET on the MCP endpoint: immediate 405 (this server offers
             // no GET SSE stream), before auth — it reveals nothing and
             // legacy clients probe it during connection setup.
@@ -191,6 +222,15 @@ public class VeloMcpServer extends NanoHTTPD {
                         rpcError(null, -32600, "unknown endpoint: " + uri),
                         null);
             }
+            if (!VeloAiConfig.isMcpEnabled()) {
+                return jsonResponse(Response.Status.SERVICE_UNAVAILABLE,
+                        rpcError(null, -32002,
+                                "MCP server is off. Enable it in the web "
+                                        + "panel (" + VeloWebPanel.panelUrl()
+                                        + ") or the in-app Web panel row."),
+                        null);
+            }
+            noteMcpClient(headers.get("remote-address"));
 
             String text = new String(readBody(session), StandardCharsets.UTF_8);
             JSONObject req;
@@ -354,7 +394,7 @@ public class VeloMcpServer extends NanoHTTPD {
                             ApplicationLoader.applicationContext.getPackageName(),
                             0).versionName;
         } catch (Throwable e) {
-            return "13.3.1-velo26";
+            return "13.3.1-velo27";
         }
     }
 

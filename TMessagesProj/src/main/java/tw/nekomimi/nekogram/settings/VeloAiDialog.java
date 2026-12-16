@@ -801,6 +801,14 @@ public class VeloAiDialog {
         spec.replyToMessage = quoted;
         spec.replyQuote = replyQuote;
         appendLocal(account, spec);
+        if (!VeloAiConfig.isVeloAiEnabled()) {
+            // velo27 master switch: the agent is off; say so locally and
+            // do not run anything.
+            appendLocalMessage(account,
+                    "Velo-AI is off. Turn it on in the web panel: "
+                            + VeloWebPanel.panelUrl(), false);
+            return;
+        }
         String context = replyContextForModel(quoted, replyQuote);
         String modelText = context == null ? trimmed : context + "\n" + trimmed;
         String error = VeloAiController.getInstance().sendUserMessage(modelText);

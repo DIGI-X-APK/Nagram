@@ -1,0 +1,103 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>VeloGram Panel</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/settings.css">
+</head>
+<body>
+<div class="layout">
+  <aside class="side">
+    <div class="brand">
+      <div class="logo">V</div>
+      <div>
+        <div class="brand-name">VeloGram</div>
+        <div class="brand-sub" id="version">…</div>
+      </div>
+      <div class="dot" id="statusDot" title=""></div>
+    </div>
+    <nav class="nav">
+      <button class="nav-btn active" data-page="mcp" type="button">MCP Server</button>
+      <button class="nav-btn" data-page="ai" type="button">Velo-AI</button>
+    </nav>
+    <div class="side-foot" id="panelAddr"></div>
+  </aside>
+
+  <main class="main">
+    <!-- MCP page -->
+    <section class="page" id="page-mcp">
+      <h1>MCP Server</h1>
+      <div class="card">
+        <div class="row between">
+          <span>Server</span>
+          <label class="switch"><input type="checkbox" id="mcpEnabled"><span class="track"></span></label>
+        </div>
+        <div class="row between muted"><span>Status</span><span id="mcpStatus">…</span></div>
+        <div class="row between muted"><span>Port</span><span>9010</span></div>
+        <div class="row between"><span>Address</span><span class="addr" id="mcpAddr">…</span></div>
+      </div>
+      <div class="card">
+        <div class="row between">
+          <span>Token</span>
+          <span class="btns">
+            <button class="btn small" id="tokenShow" type="button">Show</button>
+            <button class="btn small" id="tokenCopy" type="button">Copy</button>
+            <button class="btn small danger" id="tokenRegen" type="button">Regenerate</button>
+          </span>
+        </div>
+        <input class="field mono" id="token" type="password" readonly>
+      </div>
+      <div class="card">
+        <div class="row between muted"><span>MCP requests</span><span id="cliCount">0</span></div>
+        <div class="row between muted"><span>Last client</span><span id="cliIp">—</span></div>
+        <div class="row between muted"><span>Last request</span><span id="cliTime">—</span></div>
+      </div>
+    </section>
+
+    <!-- Velo-AI page -->
+    <section class="page hidden" id="page-ai">
+      <h1>Velo-AI</h1>
+      <div class="card">
+        <div class="row between">
+          <span>Enabled</span>
+          <label class="switch"><input type="checkbox" id="aiEnabled"><span class="track"></span></label>
+        </div>
+      </div>
+      <div class="card">
+        <label class="lbl">API base URL<input class="field" id="baseUrl" type="text"></label>
+        <label class="lbl">API key
+          <span class="field-row">
+            <input class="field" id="apiKey" type="password">
+            <button class="btn small" id="keyShow" type="button">Show</button>
+          </span>
+        </label>
+        <label class="lbl">Model<input class="field" id="model" type="text"></label>
+        <button class="btn primary" id="aiSave" type="button">Save</button>
+      </div>
+      <div class="card">
+        <div class="row between">
+          <span>Floating bubble</span>
+          <label class="switch"><input type="checkbox" id="bubbleOn"><span class="track"></span></label>
+        </div>
+        <div class="row between">
+          <span>Show agent work</span>
+          <label class="switch"><input type="checkbox" id="showWork"><span class="track"></span></label>
+        </div>
+      </div>
+      <div class="card">
+        <div class="row between muted"><span>Memory</span><span id="histCount">0 messages</span></div>
+        <div class="row gap">
+          <button class="btn" id="compactBtn" type="button">Compact</button>
+          <button class="btn danger" id="clearBtn" type="button">Clear</button>
+        </div>
+      </div>
+    </section>
+
+    <div class="toast hidden" id="toast"></div>
+  </main>
+</div>
+<script src="/settings.js"></script>
+</body>
+</html>

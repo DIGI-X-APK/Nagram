@@ -64,6 +64,20 @@ public class VeloAiConfig {
         prefs().edit().putString("model", model == null ? "" : model.trim()).apply();
     }
 
+    /**
+     * Master Velo-AI switch (velo27, web panel): when OFF the agent is
+     * completely gone from the app UI — no bubble, no settings entry, and
+     * sending into the local Velo-AI chat just answers that it is off.
+     * Turned back on from the web settings panel. Default ON.
+     */
+    public static boolean isVeloAiEnabled() {
+        return prefs().getBoolean("velo_ai_enabled", true);
+    }
+
+    public static void setVeloAiEnabled(boolean enabled) {
+        prefs().edit().putBoolean("velo_ai_enabled", enabled).apply();
+    }
+
     /** In-app floating bubble on/off (default ON, no permission needed). */
     public static boolean isBubbleEnabled() {
         return prefs().getBoolean("bubble_enabled", true);

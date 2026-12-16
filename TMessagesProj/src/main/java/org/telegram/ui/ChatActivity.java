@@ -407,7 +407,7 @@ import tw.nekomimi.nekogram.parts.MessageTransKt;
 import tw.nekomimi.nekogram.settings.NekoSettingsActivity;
 import tw.nekomimi.nekogram.settings.VeloAiController;
 import tw.nekomimi.nekogram.settings.VeloAiDialog;
-import tw.nekomimi.nekogram.settings.VeloAiSettingsActivity;
+import tw.nekomimi.nekogram.settings.VeloWebPanel;
 import tw.nekomimi.nekogram.transtale.Translator;
 import tw.nekomimi.nekogram.transtale.popupwrapper.LanguageDetector;
 import tw.nekomimi.nekogram.ui.BottomBuilder;
@@ -4110,8 +4110,9 @@ public class ChatActivity extends BaseFragment implements
                         }
                     }
                 } else if (id == velo_ai_settings) {
-                    // [VELO-AI] Local-only dialog: agent settings behind the chat header.
-                    presentFragment(new VeloAiSettingsActivity());
+                    // [VELO-AI] Local-only dialog: settings live in the web
+                    // panel now (velo27); open it in the browser.
+                    VeloWebPanel.openInBrowser(getParentActivity());
                 } else if (id == velo_ai_stop) {
                     // [VELO-AI] velo24 real stop: disconnects the in-flight
                     // request and drops queued turns.
@@ -4591,8 +4592,9 @@ public class ChatActivity extends BaseFragment implements
             @Override
             protected boolean onAvatarClick() {
                 if (isVeloAiDialog()) {
-                    // [VELO-AI] The fake user has no profile: open the agent settings instead.
-                    presentFragment(new VeloAiSettingsActivity());
+                    // [VELO-AI] The fake user has no profile: open the web
+                    // panel instead (velo27).
+                    VeloWebPanel.openInBrowser(getParentActivity());
                     return true;
                 }
                 if (currentUser != null && currentUser.linked_community_id != 0) {
@@ -5020,7 +5022,7 @@ public class ChatActivity extends BaseFragment implements
         }
         // [VELO-AI] Local-only assistant dialog: own menu items, hide server-bound ones.
         if (isVeloAiDialog() && headerItem != null) {
-            headerItem.lazilyAddSubItem(velo_ai_settings, R.drawable.msg_settings, "Velo-AI Settings");
+            headerItem.lazilyAddSubItem(velo_ai_settings, R.drawable.msg_settings, "Web panel");
             headerItem.lazilyAddSubItem(velo_ai_stop, R.drawable.msg_cancel, "Stop agent");
             headerItem.lazilyAddSubItem(velo_ai_compact, R.drawable.msg_recent, "Compact memory");
             headerItem.lazilyAddSubItem(velo_ai_clear, R.drawable.msg_delete, "Clear history");

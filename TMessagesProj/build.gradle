@@ -37,8 +37,8 @@ idea {
     }
 }
 
-def verName = APP_VERSION_NAME + "-velo26"
-def verCode = 1288
+def verName = APP_VERSION_NAME + "-velo27"
+def verCode = 1289
 
 
 def officialVer = APP_VERSION_NAME

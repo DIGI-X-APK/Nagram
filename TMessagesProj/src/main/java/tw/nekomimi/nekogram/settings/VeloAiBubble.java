@@ -275,7 +275,8 @@ public class VeloAiBubble implements VeloAiController.Listener,
             activated = UserConfig.getInstance(UserConfig.selectedAccount).isClientActivated();
         } catch (Throwable ignored) {
         }
-        boolean visible = VeloAiConfig.isBubbleEnabled() && activated && !locked
+        boolean visible = VeloAiConfig.isVeloAiEnabled()
+                && VeloAiConfig.isBubbleEnabled() && activated && !locked
                 && !activity.isFinishing();
         bubble.setVisibility(visible ? View.VISIBLE : View.GONE);
         if (visible) {

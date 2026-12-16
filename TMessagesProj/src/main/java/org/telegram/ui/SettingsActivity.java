@@ -161,6 +161,8 @@ import tw.nekomimi.nekogram.session.SessionQr;
 import tw.nekomimi.nekogram.settings.IaSettingsActivity;
 import tw.nekomimi.nekogram.settings.NekoSettingsActivity;
 import tw.nekomimi.nekogram.settings.VeloAiDialog;
+import tw.nekomimi.nekogram.settings.VeloMcpServer;
+import tw.nekomimi.nekogram.settings.VeloWebPanel;
 import tw.nekomimi.nekogram.utils.AlertUtil;
 import xyz.nextalone.nagram.NaConfig;
 import xyz.nextalone.nagram.ui.ItemOptionsPatch;
@@ -852,7 +854,11 @@ public class SettingsActivity extends BaseFragment implements NotificationCenter
 
         items.add(SettingCell.Factory.of(100, 0xFF1BA4ED, 0xFF1488E1, R.drawable.msg_settings, getString(R.string.N_Config)));
         items.add(SettingCell.Factory.of(101, 0xFF1BA4ED, 0xFF1488E1, R.drawable.msg_settings, "Velo-Config"));
-        items.add(SettingCell.Factory.of(102, 0xFF1BA4ED, 0xFF1488E1, R.drawable.msg_settings, "Velo-Ai"));
+        // velo27: the Velo-AI settings page moved to the web panel. This
+        // single clean row is the only in-app entry point: tap starts the
+        // server (if off) and copies the panel address.
+        items.add(SettingCell.Factory.of(102, 0xFF1BA4ED, 0xFF1488E1, R.drawable.msg_settings, "Web panel", null,
+                VeloMcpServer.isRunning() ? VeloWebPanel.panelUrl() : "tap to start"));
         items.add(UItem.asShadow(null));
 
         items.add(SettingCell.Factory.of(1, IconBackgroundColors.BLUE.top, IconBackgroundColors.BLUE.bottom, R.drawable.settings_account, getString(R.string.SettingsAccount), getString(R.string.SettingsAccountInfo)));
@@ -1087,7 +1093,18 @@ public class SettingsActivity extends BaseFragment implements NotificationCenter
                 break;
             }
             case 102: {
-                VeloAiDialog.openChat(this);
+                // velo27: single in-app entry to the web panel. Starts the
+                // server when off, copies the address, shows it in a toast.
+                String url = VeloWebPanel.ensureStarted(getParentActivity());
+                android.content.ClipboardManager clipboard = (android.content.ClipboardManager)
+                        getParentActivity().getSystemService(Context.CLIPBOARD_SERVICE);
+                if (clipboard != null) {
+                    clipboard.setPrimaryClip(android.content.ClipData.newPlainText("VeloGram web panel", url));
+                }
+                Toast.makeText(getParentActivity(), url, Toast.LENGTH_LONG).show();
+                if (listView != null && listView.adapter != null) {
+                    listView.adapter.update(true);
+                }
                 break;
             }
         }
