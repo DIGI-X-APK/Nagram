@@ -767,9 +767,12 @@ public class VeloPhoneApi {
         boolean archived = "1".equals(request.param("archived"));
         int folder = archived ? 1
                 : parseInt(request.param("folder"), 0);
-        // Warm local dialog/filter state in the background (coalesced);
-        // the page itself comes straight from the server below.
-        VeloAiTools.ensureDialogsLoaded(account, Math.max(0, folder));
+        // velo33: warm local state truly in background. ensureDialogsLoaded
+        // sleep-polls up to ~27 s; calling it inline blocked every first
+        // dialogs request per account (accounts that "never load").
+        final int warmFolder = Math.max(0, folder);
+        new Thread(() -> VeloAiTools.ensureDialogsLoaded(account, warmFolder),
+                "VeloWarmDialogs").start();
 
         TLRPC.TL_messages_getDialogs req = new TLRPC.TL_messages_getDialogs();
         req.folder_id = folder;

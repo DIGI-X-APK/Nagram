@@ -1243,16 +1243,28 @@ class Translator:
         result = {k: v for k, v in result.items() if v is not None}
         return result, polls
 
+    _chats_cache = {}
+    _chats_lock = threading.Lock()
+
     def fetch_chats(self, account, args, archived_override=None):
         p = args[0] if args else {}
         archived = archived_override if archived_override is not None \
             else bool(p.get("archived"))
         offset_peer = p.get("offsetPeer") or {}
+        cache_key = (account, archived, int(p.get("limit") or 100),
+                     p.get("offsetDate"), p.get("offsetId"),
+                     str(offset_peer.get("id")))
+        with Translator._chats_lock:
+            hit = Translator._chats_cache.get(cache_key)
+            if hit and time.time() - hit[0] < 8:
+                return self.chat_list(account, hit[1], archived)
         data = self.backend.json("GET", "/api/tg/dialogs", {
             "account": account, "limit": int(p.get("limit") or 100),
             "offset_date": p.get("offsetDate"), "offset_id": p.get("offsetId"),
             "offset_peer": tt_to_phone_id(offset_peer.get("id")),
             "archived": 1 if archived else 0}, timeout=35)
+        with Translator._chats_lock:
+            Translator._chats_cache[cache_key] = (time.time(), data)
         return self.chat_list(account, data, archived)
 
     def fetch_messages(self, account, args):
@@ -1823,8 +1835,6 @@ class Translator:
             else:
                 updates.append({"@type": "updateMessage", "chatId": cid,
                                 "id": msg["id"], "isFull": True, "message": msg})
-            if unknown_negative:
-                updates.append({"@type": "requestSync"})
             return updates
         if etype == "delete":
             return [{"@type": "deleteMessages", "chatId": cid,
@@ -1855,11 +1865,14 @@ class Translator:
                      {"type": "userStatusOffline",
                       "wasOnline": int(event.get("last_seen") or time.time())}}]
         if etype == "dialog":
-            return [{"@type": "requestSync"}]
+            # velo33: NEVER requestSync here. Phone emits dialog events for
+            # routine loads (media/dialogs/messages); requestSync refetches
+            # dialogs, which emits more dialog events -> constant
+            # "updating" loop that made velo32 unusable. Real changes
+            # arrive as new_message/read/delete/edit events.
+            return []
         if unknown_negative and etype in ("delete", "read", "typing"):
-            # Cannot tell channel -id from group -id yet; resync instead of
-            # emitting an update for a chat id tt does not have.
-            return [{"@type": "requestSync"}]
+            return []
         if etype == "reaction" and event.get("message"):
             msg = build_message(account, event["message"], polls,
                                 tt_chat_id=cid)
@@ -1987,7 +2000,7 @@ class App:
     def accounts(self, force=False):
         with self._accounts_lock:
             ts, cached = self._accounts_cache
-            if cached is not None and not force and time.time() - ts < 10:
+            if cached is not None and not force and time.time() - ts < 30:
                 return cached
         data = self.backend.json("GET", "/api/tg/accounts", timeout=10)
         if isinstance(data, dict):
@@ -2260,24 +2273,36 @@ class Handler(BaseHTTPRequestHandler):
     # -- SSE updates --------------------------------------------------------------
     def handle_updates(self, account):
         self._sse_start()
-        since = 0
+        since = -1  # velo33: start at current seq, never replay backlog
         first = True
+        failures = 0
+        last_gap_sync = 0
         while True:
             try:
                 data = APP.backend.json("GET", "/api/tg/changes", {
                     "account": account, "since": since, "wait": 20}, timeout=30)
+                failures = 0
                 since = int(data.get("seq") or since)
                 if first:
                     self._sse("ready", {"account": account})
                     first = False
                 for event in data.get("events") or []:
+                    if event.get("gap"):
+                        # One coalesced resync per minute at most.
+                        if time.time() - last_gap_sync > 60:
+                            last_gap_sync = time.time()
+                            self._sse("update", {"@type": "requestSync"})
+                        continue
                     for update in APP.translator.translate_event(account, event):
                         self._sse("update", update)
                 self._sse("ping", {"t": int(time.time())})
             except PhoneError as e:
-                # Transient: connector shows "connecting", never broken/logout.
-                self._sse("phone_unreachable", {"error": str(e)})
-                time.sleep(3)
+                failures += 1
+                # Flap guard: one transient failure must not flip the UI
+                # into "connecting/updating". Only sustained failure does.
+                if failures >= 3:
+                    self._sse("phone_unreachable", {"error": str(e)})
+                time.sleep(min(3 * failures, 15))
             except (BrokenPipeError, ConnectionResetError):
                 return
 
@@ -2300,7 +2325,7 @@ class Handler(BaseHTTPRequestHandler):
                     last = current
                 else:
                     self._sse("ping", {"t": int(time.time())})
-                time.sleep(5)
+                time.sleep(15)
             except (BrokenPipeError, ConnectionResetError):
                 return
 

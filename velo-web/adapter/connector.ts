@@ -184,9 +184,17 @@ function openUpdatesStream() {
   eventSource = source;
   let wasDisconnected = false;
 
+  let lastSyncAt = 0;
   source.addEventListener('update', (event) => {
     try {
-      updateCallback(JSON.parse(event.data));
+      const update = JSON.parse(event.data);
+      // velo33: hard throttle — requestSync storms caused constant
+      // "updating" in velo32. At most one resync per 30 s.
+      if (update['@type'] === 'requestSync') {
+        if (Date.now() - lastSyncAt < 30000) return;
+        lastSyncAt = Date.now();
+      }
+      updateCallback(update);
     } catch (err) {
       // eslint-disable-next-line no-console
       console.warn('[velo] bad update payload', err);
@@ -199,8 +207,11 @@ function openUpdatesStream() {
         '@type': 'updateConnectionState',
         connectionState: 'connectionStateReady',
       });
-      // Anything may have changed while the phone was away: force resync.
-      updateCallback({ '@type': 'requestSync' } as any);
+      // Resync only after a real outage, throttled like above.
+      if (Date.now() - lastSyncAt >= 30000) {
+        lastSyncAt = Date.now();
+        updateCallback({ '@type': 'requestSync' } as any);
+      }
     }
   });
   source.addEventListener('phone_unreachable', () => {

@@ -171,9 +171,9 @@ public class VeloWebEvents {
                 push(baseEvent(account, "presence"));
             } else if ((mask & MessagesController.UPDATE_MASK_USER_PRINT) != 0) {
                 push(baseEvent(account, "typing"));
-            } else {
-                push(baseEvent(account, "dialog"));
             }
+            // Other updateInterfaces masks are routine UI refreshes;
+            // forwarding them caused the velo32 resync loop. Dropped.
             return;
         }
         if (id == NotificationCenter.replaceMessagesObjects
@@ -188,9 +188,20 @@ public class VeloWebEvents {
             push(event);
             return;
         }
-        // Dialog list / folders / drafts / info loads: the client
-        // re-reads the affected list; no payload is invented here.
-        push(baseEvent(account, "dialog"));
+        // velo33: routine load notifications (mediaDidLoad,
+        // messagesDidLoad, dialogPhotosLoaded, user/chat info, stickers,
+        // contacts, historyCleared...) must NOT become client resyncs.
+        // In velo32 each became requestSync -> dialogs refetch -> more
+        // load notifications -> constant "updating", unusable UI.
+        // Only structural changes are forwarded, and the laptop side
+        // coalesces even those. Real content changes arrive via
+        // new_message/read/delete/edit above.
+        if (id == NotificationCenter.dialogsNeedReload
+                || id == NotificationCenter.dialogFiltersUpdated
+                || id == NotificationCenter.newDraftReceived
+                || id == NotificationCenter.pinnedInfoDidLoad) {
+            push(baseEvent(account, "dialog"));
+        }
     }
 
     private static JSONObject baseEvent(int account, String type)
