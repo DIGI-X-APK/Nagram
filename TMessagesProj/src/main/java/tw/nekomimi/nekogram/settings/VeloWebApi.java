@@ -529,16 +529,9 @@ public class VeloWebApi {
         } else if (media.document != null) {
             TLRPC.Document document = media.document;
             if (thumb) {
-                TLRPC.PhotoSize size = document.thumb;
-                if (size == null) {
-                    for (TLRPC.DocumentAttribute attr : document.attributes) {
-                        if (attr instanceof TLRPC.TL_documentAttributeVideo
-                                && attr.thumb != null) {
-                            size = attr.thumb;
-                            break;
-                        }
-                    }
-                }
+                TLRPC.PhotoSize size = document.thumbs.isEmpty() ? null
+                        : FileLoader.getClosestPhotoSizeWithSize(
+                                document.thumbs, 320);
                 if (size == null) {
                     return errorResponse(NanoHTTPD.Response.Status.NOT_FOUND,
                             "no thumbnail for this file");

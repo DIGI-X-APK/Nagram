@@ -932,8 +932,10 @@ public class VeloAiTools {
                             (TLRPC.messages_Chats) result.response;
                     if (chats.chats != null && !chats.chats.isEmpty()) {
                         controller.putChats(chats.chats, false);
-                        storage.putUsersAndChats(new ArrayList<>(),
-                                chats.chats, true, true);
+                        storage.putUsersAndChats(
+                                new ArrayList<TLRPC.User>(),
+                                new ArrayList<TLRPC.Chat>(chats.chats),
+                                true, true);
                     }
                 }
             }
