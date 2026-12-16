@@ -452,11 +452,30 @@ $("chatSearch").addEventListener("input", () => {
 });
 
 /* ================= chat view ================= */
-function mediaUrl(msg, download) {
+function mediaUrl(msg, download, thumb) {
   return "/api/tg/media?account=" + account + "&chat=" +
     encodeURIComponent(currentChat.id) + "&message_id=" + msg.id +
-    (download ? "&download=1" : "");
+    (download ? "&download=1" : "") + (thumb ? "&thumb=1" : "");
 }
+
+/* velo30: the phone may still be downloading a file when the browser asks
+ * (the server answers 202 in that case), so retry a few times instead of
+ * leaving a broken box. */
+function retryMedia(el, left) {
+  const n = Number(el.dataset.r || 0) + 1;
+  if (n > 5) {
+    el.style.opacity = "0.4";
+    return;
+  }
+  el.dataset.r = n;
+  const base = el.dataset.src || el.src;
+  el.dataset.src = base;
+  setTimeout(() => {
+    if (el.tagName === "VIDEO") el.src = base;
+    else el.src = base + "&r=" + n;
+  }, 1500 * n);
+}
+
 
 async function openChat(item) {
   const seq = ++openSeq;
@@ -493,7 +512,12 @@ async function openChat(item) {
     renderMessages(true);
     if (item.type === "bot" && messages.size === 0) renderBotStart();
   } catch (e) {
-    if (seq === openSeq) toast(e.message);
+    if (seq === openSeq) {
+      messages = new Map();
+      msgsSig = "";
+      renderMessages(true);
+      toast(e.message);
+    }
   }
   if (seq !== openSeq) return;
   // server-verified read marking, off the critical path
@@ -633,24 +657,30 @@ function mediaHtml(m) {
   const md = m.media;
   if (!md) return "";
   const url = mediaUrl(m);
+  const thumbUrl = mediaUrl(m, false, true);
   const kind = md.kind || "media";
   if (kind === "photo") {
     return '<div class="msg-media"><img loading="lazy" src="' + url +
-      '" data-full="1" alt="Photo"></div>';
+      '" data-src="' + url + '" data-full="1" alt="Photo" onerror="retryMedia(this)"></div>';
   }
   if (kind === "video") {
-    return '<div class="msg-media"><video controls preload="none" src="' +
-      url + '"></video></div>';
+    return '<div class="msg-media"><video controls preload="none" poster="' +
+      thumbUrl + '" src="' + url + '" onerror="retryMedia(this)"></video></div>';
   }
   if (kind === "gif") {
-    return '<div class="msg-media"><img loading="lazy" src="' + url + '" alt="GIF"></div>';
+    if (md.mime && md.mime.indexOf("video/") === 0) {
+      return '<div class="msg-media"><video autoplay loop muted playsinline src="' +
+        url + '" onerror="retryMedia(this)"></video></div>';
+    }
+    return '<div class="msg-media"><img loading="lazy" src="' + url +
+      '" data-src="' + url + '" alt="GIF" onerror="retryMedia(this)"></div>';
   }
   if (kind === "sticker") {
     if (md.mime && md.mime.includes("tgsticker")) {
       return '<div class="msg-media">[Sticker ' + esc(md.description || "") + "]</div>";
     }
     return '<div class="msg-media"><img loading="lazy" src="' + url +
-      '" style="max-width:180px" alt="Sticker"></div>';
+      '" data-src="' + url + '" style="max-width:180px" alt="Sticker" onerror="retryMedia(this)"></div>';
   }
   if (kind === "voice" || kind === "audio") {
     return '<div class="msg-media"><audio controls preload="metadata" src="' +

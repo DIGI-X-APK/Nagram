@@ -204,7 +204,7 @@ public class VeloWebApi {
         // no-cache: revalidate every load (ETag makes it a 304), so an
         // app update can never be hidden behind a year-long max-age.
         return bytesResponse(session, bytes, APP_MIMES[index], etag,
-                "no-cache", true);
+                "no-cache");
     }
 
     // ------------------------------------------------------------------
@@ -223,7 +223,7 @@ public class VeloWebApi {
             accountsCache = cached;
             accountsCacheAt = now;
         }
-        return jsonResponseFor(session, cached, false);
+        return jsonResponseFor(session, cached);
     }
 
     private static JSONObject buildAccounts() throws Exception {
@@ -297,7 +297,7 @@ public class VeloWebApi {
             JSONObject err = new JSONObject();
             err.put("ok", false);
             err.put("error", "tool not allowed in web UI: " + name);
-            return jsonResponseFor(session, err, false);
+            return jsonResponseFor(session, err);
         }
         int account = parseInt(String.valueOf(args.opt("account")),
                 UserConfig.selectedAccount);
@@ -309,7 +309,7 @@ public class VeloWebApi {
                     + account + "|" + args;
             JSONObject cached = cacheGet(cacheKey);
             if (cached != null) {
-                return jsonResponseFor(session, cached, true);
+                return jsonResponseFor(session, cached);
             }
         }
         final String toolName = name;
@@ -335,7 +335,7 @@ public class VeloWebApi {
             // A mutating call can change anything: drop cached reads.
             cacheClear();
         }
-        return jsonResponseFor(session, result, true);
+        return jsonResponseFor(session, result);
     }
 
     private static JSONObject cacheGet(String key) {
@@ -417,26 +417,29 @@ public class VeloWebApi {
                 UserConfig.selectedAccount);
         long id = parseLong(parms.get("id"), 0);
         if (id == 0 || !validAccount(account)) {
-            return errorResponse(NanoHTTPD.Response.Status.NOT_FOUND,
-                    "no avatar");
+            return transparentPng(session);
         }
-        TLObject object = MessagesController.getInstance(account)
-                .getUserOrChat(id);
+        // velo30: load the peer from this account's own storage/network
+        // first; the old code only looked at the phone's current screen
+        // memory, which made every other account's avatars 404.
+        TLObject object = VeloAiTools.ensurePeer(account, id);
+        String username = null;
         TLRPC.FileLocation location = null;
         if (object instanceof TLRPC.User) {
             TLRPC.User user = (TLRPC.User) object;
+            username = user.username;
             if (user.photo != null) {
                 location = user.photo.photo_small;
             }
         } else if (object instanceof TLRPC.Chat) {
             TLRPC.Chat chat = (TLRPC.Chat) object;
+            username = chat.username;
             if (chat.photo != null) {
                 location = chat.photo.photo_small;
             }
         }
         if (location == null) {
-            return errorResponse(NanoHTTPD.Response.Status.NOT_FOUND,
-                    "no avatar");
+            return transparentPng(session);
         }
         FileLoader loader = FileLoader.getInstance(account);
         File file = loader.getPathToAttach(location, true);
@@ -448,13 +451,29 @@ public class VeloWebApi {
                 loader.loadFile(imageLocation, object, null, 0, 1);
             } catch (Throwable ignored) {
             }
-            file = waitForFile(file, 0, 3000);
+            file = waitForFile(file, 0, 8000);
         }
         if (file == null || !file.isFile() || file.length() == 0) {
-            return errorResponse(NanoHTTPD.Response.Status.NOT_FOUND,
-                    "avatar not downloaded yet");
+            // Photo exists on Telegram but is not on disk yet (or this
+            // account's session cannot fetch it). A transparent pixel
+            // keeps the initials underneath and avoids a hard 404.
+            return transparentPng(session);
         }
         return fileResponse(session, file, sniffMime(file, "image/jpeg"), null);
+    }
+
+    private static final byte[] TRANSPARENT_PNG = android.util.Base64.decode(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=",
+            android.util.Base64.DEFAULT);
+
+    private static NanoHTTPD.Response transparentPng(
+            NanoHTTPD.IHTTPSession session) {
+        NanoHTTPD.Response response = NanoHTTPD.newFixedLengthResponse(
+                NanoHTTPD.Response.Status.OK, "image/png",
+                new ByteArrayInputStream(TRANSPARENT_PNG),
+                TRANSPARENT_PNG.length);
+        response.addHeader("Cache-Control", "no-store");
+        return response;
     }
 
     private static NanoHTTPD.Response mediaResponse(
@@ -465,21 +484,26 @@ public class VeloWebApi {
         long chatId = parseLong(parms.get("chat"), 0);
         int messageId = (int) parseLong(parms.get("message_id"), 0);
         boolean download = "1".equals(parms.get("download"));
+        boolean thumb = "1".equals(parms.get("thumb"));
         if (chatId == 0 || messageId == 0 || !validAccount(account)) {
             return errorResponse(NanoHTTPD.Response.Status.BAD_REQUEST,
                     "account, chat and message_id are required");
         }
-        TLRPC.Message message = MessagesStorage.getInstance(account)
-                .getMessage(chatId, messageId);
+        // velo30: local DB first, then the network. Messages opened through
+        // the web bridge are not always in the phone UI's write path, and
+        // that used to turn every such media request into a 404.
+        TLRPC.Message message = VeloAiTools.loadMessageForWeb(
+                account, chatId, messageId);
         if (message == null || message.media == null) {
             return errorResponse(NanoHTTPD.Response.Status.NOT_FOUND,
-                    "message not found locally");
+                    "message is not visible to this account");
         }
         FileLoader loader = FileLoader.getInstance(account);
         File file = null;
         long expected = 0;
         String fileName = "file_" + messageId;
         String mime = null;
+        long timeout = download || !thumb ? 60000 : 15000;
         TLRPC.MessageMedia media = message.media;
         if (media instanceof TLRPC.TL_messageMediaPhoto
                 && media.photo != null) {
@@ -500,36 +524,66 @@ public class VeloWebApi {
                     loader.loadFile(imageLocation, media.photo, null, 0, 1);
                 } catch (Throwable ignored) {
                 }
-                file = waitForFile(file, expected, 30000);
+                file = waitForFile(file, expected, thumb ? 15000 : 30000);
             }
         } else if (media.document != null) {
             TLRPC.Document document = media.document;
-            file = loader.getPathToAttach(document, true);
-            expected = document.size;
-            mime = document.mime_type;
-            for (TLRPC.DocumentAttribute attr : document.attributes) {
-                if (attr instanceof TLRPC.TL_documentAttributeFilename) {
-                    String name = ((TLRPC.TL_documentAttributeFilename) attr)
-                            .file_name;
-                    if (name != null && !name.isEmpty()) {
-                        fileName = name;
+            if (thumb) {
+                TLRPC.PhotoSize size = document.thumb;
+                if (size == null) {
+                    for (TLRPC.DocumentAttribute attr : document.attributes) {
+                        if (attr instanceof TLRPC.TL_documentAttributeVideo
+                                && attr.thumb != null) {
+                            size = attr.thumb;
+                            break;
+                        }
                     }
                 }
-            }
-            if (file == null || !file.isFile() || file.length() == 0) {
-                try {
-                    loader.loadFile(document, null, 0, 1);
-                } catch (Throwable ignored) {
+                if (size == null) {
+                    return errorResponse(NanoHTTPD.Response.Status.NOT_FOUND,
+                            "no thumbnail for this file");
                 }
-                file = waitForFile(file, expected, 60000);
+                file = loader.getPathToAttach(size, true);
+                expected = size.size;
+                mime = "image/jpeg";
+                fileName = "thumb_" + messageId + ".jpg";
+                if (file == null || !file.isFile() || file.length() == 0) {
+                    try {
+                        ImageLocation imageLocation =
+                                ImageLocation.getForDocument(size, document);
+                        loader.loadFile(imageLocation, document, null, 0, 1);
+                    } catch (Throwable ignored) {
+                    }
+                    file = waitForFile(file, expected, 15000);
+                }
+            } else {
+                file = loader.getPathToAttach(document, true);
+                expected = document.size;
+                mime = document.mime_type;
+                for (TLRPC.DocumentAttribute attr : document.attributes) {
+                    if (attr instanceof TLRPC.TL_documentAttributeFilename) {
+                        String name = ((TLRPC.TL_documentAttributeFilename) attr)
+                                .file_name;
+                        if (name != null && !name.isEmpty()) {
+                            fileName = name;
+                        }
+                    }
+                }
+                if (file == null || !file.isFile() || file.length() == 0) {
+                    try {
+                        loader.loadFile(document, null, 0, 1);
+                    } catch (Throwable ignored) {
+                    }
+                    file = waitForFile(file, expected, timeout);
+                }
             }
         } else {
             return errorResponse(NanoHTTPD.Response.Status.NOT_FOUND,
                     "unsupported media kind");
         }
         if (file == null || !file.isFile() || file.length() == 0) {
-            return errorResponse(NanoHTTPD.Response.Status.NOT_FOUND,
-                    "file is still downloading; retry in a moment");
+            return errorResponse(NanoHTTPD.Response.Status.ACCEPTED,
+                    "file is still downloading on the phone; retry in a moment");
         }
         if (mime == null || mime.isEmpty()) {
             mime = sniffMime(file, "application/octet-stream");
@@ -574,7 +628,9 @@ public class VeloWebApi {
                 break;
             }
         }
-        return file.isFile() && file.length() > 0 ? file : null;
+        return file.isFile() && file.length() > 0
+                && (expected <= 0 || file.length() >= expected)
+                ? file : null;
     }
 
     private static NanoHTTPD.Response fileResponse(
@@ -678,56 +734,43 @@ public class VeloWebApi {
     }
 
     private static NanoHTTPD.Response jsonResponseFor(
-            NanoHTTPD.IHTTPSession session, JSONObject body, boolean allowGzip)
+            NanoHTTPD.IHTTPSession session, JSONObject body)
             throws Exception {
         byte[] bytes = body.toString().getBytes(StandardCharsets.UTF_8);
         String etag = "\"" + bytes.length + "-"
                 + Integer.toHexString(java.util.Arrays.hashCode(bytes)) + "\"";
-        return bytesResponse(session, bytes, "application/json; charset=utf-8",
-                etag, "no-cache", allowGzip);
+        // velo30: NanoHTTPD already gzips text/json bodies when the client
+        // accepts gzip (and sets Content-Encoding + chunked itself).
+        // Compressing here as well produced a double-gzipped body with a
+        // duplicate Content-Encoding header, which Chrome reports as
+        // net::ERR_INVALID_HTTP_RESPONSE.
+        return bytesResponse(session, bytes,
+                "application/json; charset=utf-8", etag, "no-cache");
     }
 
     private static NanoHTTPD.Response bytesResponse(
             NanoHTTPD.IHTTPSession session, byte[] data, String mime,
-            String etag, String cacheControl, boolean allowGzip)
-            throws IOException {
+            String etag, String cacheControl) throws IOException {
         String ifNoneMatch = session.getHeaders().get("if-none-match");
         if (etag != null && ifNoneMatch != null && ifNoneMatch.equals(etag)) {
+            // A 304 must not be auto-gzipped either: an empty body with a
+            // text/json mime would still get a chunked gzip stream.
             NanoHTTPD.Response notModified = NanoHTTPD.newFixedLengthResponse(
-                    NanoHTTPD.Response.Status.NOT_MODIFIED, mime, "");
+                    NanoHTTPD.Response.Status.NOT_MODIFIED,
+                    "application/octet-stream", "");
             notModified.addHeader("ETag", etag);
             notModified.addHeader("Cache-Control", cacheControl);
             return notModified;
         }
-        boolean gzip = allowGzip && data.length > 512 && acceptsGzip(session);
-        byte[] body = gzip ? gzip(data) : data;
         NanoHTTPD.Response response = NanoHTTPD.newFixedLengthResponse(
                 NanoHTTPD.Response.Status.OK, mime,
-                new ByteArrayInputStream(body), body.length);
+                new ByteArrayInputStream(data), data.length);
         if (etag != null) {
             response.addHeader("ETag", etag);
         }
         response.addHeader("Cache-Control", cacheControl);
-        if (gzip) {
-            response.addHeader("Content-Encoding", "gzip");
-            response.addHeader("Vary", "Accept-Encoding");
-        }
+        response.addHeader("Vary", "Accept-Encoding");
         return response;
-    }
-
-    private static boolean acceptsGzip(NanoHTTPD.IHTTPSession session) {
-        String accept = session.getHeaders().get("accept-encoding");
-        return accept != null
-                && accept.toLowerCase(java.util.Locale.US).contains("gzip");
-    }
-
-    private static byte[] gzip(byte[] data) throws IOException {
-        ByteArrayOutputStream out = new ByteArrayOutputStream(
-                Math.max(64, data.length / 3));
-        try (GZIPOutputStream gz = new GZIPOutputStream(out)) {
-            gz.write(data);
-        }
-        return out.toByteArray();
     }
 
     private static NanoHTTPD.Response errorResponse(

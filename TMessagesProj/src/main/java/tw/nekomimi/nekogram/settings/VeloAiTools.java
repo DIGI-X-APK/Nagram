@@ -14,6 +14,7 @@ import org.telegram.messenger.ApplicationLoader;
 import org.telegram.messenger.ChatObject;
 import org.telegram.messenger.DialogObject;
 import org.telegram.messenger.FileLoader;
+import org.telegram.messenger.FileLog;
 import org.telegram.messenger.ImageLoader;
 import org.telegram.messenger.ImageLocation;
 import org.telegram.messenger.MediaDataController;
@@ -693,7 +694,13 @@ public class VeloAiTools {
                 return r;
             }
             if (controller.getUserOrChat(r.dialogId) == null) {
-                throw new Exception("chat " + chat + " is not in this account's cache; use its username instead");
+                // velo30: not every account keeps all peers in memory.
+                // Load this one from the account's own database or the
+                // server instead of refusing the chat.
+                ensurePeer(account, r.dialogId);
+            }
+            if (controller.getUserOrChat(r.dialogId) == null) {
+                throw new Exception("chat " + chat + " is not visible to this account");
             }
             r.inputPeer = controller.getInputPeer(r.dialogId);
             fillResolvedTitle(account, r);
@@ -802,6 +809,213 @@ public class VeloAiTools {
             r.title = r.chat.title;
         }
     }
+
+    // ------------------------------------------------------------------
+    // velo30: per-account on-demand loading for the web bridge.
+    //
+    // The old read path only saw MessagesController's in-memory dialogs,
+    // which are filled for the account the phone UI has selected. That is
+    // why every other account looked empty in the browser while sends
+    // still worked. These helpers load one account's dialogs from its own
+    // local database the first time the web asks, and resolve peers /
+    // messages from storage or the network instead of "current screen
+    // memory". Nothing here touches the phone UI, and no account is
+    // switched.
+    // ------------------------------------------------------------------
+
+    private static final java.util.concurrent.ConcurrentHashMap<Integer, Boolean>
+            WEB_DIALOGS_LOADING = new java.util.concurrent.ConcurrentHashMap<>();
+    private static final java.util.concurrent.ConcurrentHashMap<Integer, Long>
+            WEB_DIALOGS_NETWORK_TRIED = new java.util.concurrent.ConcurrentHashMap<>();
+
+    /** Loads this account's dialog list into memory if it is not there yet. */
+    public static void ensureDialogsLoaded(int account, int folderId) {
+        try {
+            MessagesController controller = MessagesController.getInstance(account);
+            if (!controller.getDialogs(folderId).isEmpty()) {
+                return;
+            }
+            Boolean busy = WEB_DIALOGS_LOADING.putIfAbsent(account, Boolean.TRUE);
+            if (busy != null) {
+                waitForDialogs(controller, folderId, 12000);
+                return;
+            }
+            try {
+                // 1) The account's own SQLite cache. This is what the phone
+                //    shows after a restart, and it works for every account.
+                MessagesStorage.getInstance(account).getDialogs(
+                        folderId, 0, 100, folderId == 0);
+                waitForDialogs(controller, folderId, 6000);
+                // 2) Only if the cache is really empty (brand-new account),
+                //    ask the server, at most once a minute per account.
+                if (controller.getDialogs(folderId).isEmpty()) {
+                    Long tried = WEB_DIALOGS_NETWORK_TRIED.get(account);
+                    if (tried == null
+                            || System.currentTimeMillis() - tried > 60000) {
+                        WEB_DIALOGS_NETWORK_TRIED.put(account,
+                                System.currentTimeMillis());
+                        controller.loadDialogs(folderId, 0, 100, false);
+                        waitForDialogs(controller, folderId, 9000);
+                    }
+                }
+            } finally {
+                WEB_DIALOGS_LOADING.remove(account);
+            }
+        } catch (Throwable e) {
+            FileLog.e(e);
+        }
+    }
+
+    private static void waitForDialogs(MessagesController controller,
+                                        int folderId, long timeoutMs) {
+        long deadline = System.currentTimeMillis() + timeoutMs;
+        while (System.currentTimeMillis() < deadline) {
+            try {
+                if (!controller.getDialogs(folderId).isEmpty()) {
+                    return;
+                }
+                Thread.sleep(120);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return;
+            }
+        }
+    }
+
+    /**
+     * Makes one peer (user/chat/channel) available in this account's
+     * controller: memory, then the local database, then the network.
+     * Returns null only when the account really cannot see that peer.
+     */
+    public static TLObject ensurePeer(int account, long dialogId) {
+        if (dialogId == 0) {
+            return null;
+        }
+        try {
+            MessagesController controller = MessagesController.getInstance(account);
+            TLObject object = controller.getUserOrChat(dialogId);
+            if (object != null) {
+                return object;
+            }
+            MessagesStorage storage = MessagesStorage.getInstance(account);
+            try {
+                if (dialogId > 0) {
+                    TLRPC.User user = storage.getUserSync(dialogId);
+                    if (user != null) {
+                        ArrayList<TLRPC.User> users = new ArrayList<>();
+                        users.add(user);
+                        controller.putUsers(users, true);
+                    }
+                } else {
+                    TLRPC.Chat chat = storage.getChat(-dialogId);
+                    if (chat != null) {
+                        ArrayList<TLRPC.Chat> chats = new ArrayList<>();
+                        chats.add(chat);
+                        controller.putChats(chats, true);
+                    }
+                }
+            } catch (Throwable e) {
+                FileLog.e(e);
+            }
+            object = controller.getUserOrChat(dialogId);
+            if (object != null) {
+                return object;
+            }
+            if (dialogId < 0) {
+                TLRPC.TL_messages_getChats request =
+                        new TLRPC.TL_messages_getChats();
+                request.id.add(-dialogId);
+                SyncResult result = sendSync(account, request, 20);
+                if (result.error == null
+                        && result.response instanceof TLRPC.messages_Chats) {
+                    TLRPC.messages_Chats chats =
+                            (TLRPC.messages_Chats) result.response;
+                    if (chats.chats != null && !chats.chats.isEmpty()) {
+                        controller.putChats(chats.chats, false);
+                        storage.putUsersAndChats(new ArrayList<>(),
+                                chats.chats, true, true);
+                    }
+                }
+            }
+            return controller.getUserOrChat(dialogId);
+        } catch (Throwable e) {
+            FileLog.e(e);
+            return null;
+        }
+    }
+
+    /**
+     * Returns a message for media serving: local DB first, then the
+     * network (messages.getMessages / channels.getMessages). Media files
+     * fetched by the web page are often in channels whose message rows
+     * were never written by the phone UI, which used to produce 404s.
+     */
+    public static TLRPC.Message loadMessageForWeb(int account, long dialogId,
+                                                   int messageId) {
+        try {
+            TLRPC.Message local = MessagesStorage.getInstance(account)
+                    .getMessage(dialogId, messageId);
+            if (local != null) {
+                return local;
+            }
+            ensurePeer(account, dialogId);
+            MessagesController controller = MessagesController.getInstance(account);
+            if (dialogId < 0) {
+                TLRPC.Chat chat = controller.getChat(-dialogId);
+                if (chat != null && ChatObject.isChannel(chat)) {
+                    TLRPC.TL_channels_getMessages request =
+                            new TLRPC.TL_channels_getMessages();
+                    TLRPC.TL_inputChannel channel = new TLRPC.TL_inputChannel();
+                    channel.channel_id = chat.id;
+                    channel.access_hash = chat.access_hash;
+                    request.channel = channel;
+                    request.id.add(messageId);
+                    TLRPC.Message message = messageFromResult(account,
+                            sendSync(account, request, 20), messageId);
+                    if (message != null) {
+                        return message;
+                    }
+                }
+            }
+            TLRPC.TL_messages_getMessages request =
+                    new TLRPC.TL_messages_getMessages();
+            request.id.add(messageId);
+            return messageFromResult(account,
+                    sendSync(account, request, 20), messageId);
+        } catch (Throwable e) {
+            FileLog.e(e);
+            return null;
+        }
+    }
+
+    private static TLRPC.Message messageFromResult(int account,
+                                                   SyncResult result,
+                                                   int messageId) {
+        if (result.error != null
+                || !(result.response instanceof TLRPC.messages_Messages)) {
+            return null;
+        }
+        TLRPC.messages_Messages messages =
+                (TLRPC.messages_Messages) result.response;
+        MessagesController controller = MessagesController.getInstance(account);
+        try {
+            if (messages.users != null && !messages.users.isEmpty()) {
+                controller.putUsers(messages.users, false);
+            }
+            if (messages.chats != null && !messages.chats.isEmpty()) {
+                controller.putChats(messages.chats, false);
+            }
+        } catch (Throwable e) {
+            FileLog.e(e);
+        }
+        for (TLRPC.Message message : messages.messages) {
+            if (message.id == messageId) {
+                return message;
+            }
+        }
+        return null;
+    }
+
 
     /**
      * Resolves a chat argument, defaulting to the chat the user is in (or was
@@ -1778,6 +1992,9 @@ public class VeloAiTools {
         int folderId = args.optInt("folder_id", 0);
         int offset = Math.max(0, args.optInt("offset", 0));
         boolean unreadOnly = args.optBoolean("unread_only", false);
+        // velo30: the browser asks for any account, not only the one the
+        // phone UI selected. Load that account's dialogs on demand.
+        ensureDialogsLoaded(account, Math.max(0, folderId));
         ArrayList<TLRPC.Dialog> dialogs = new ArrayList<>(
                 MessagesController.getInstance(account).getDialogs(folderId));
         JSONArray list = new JSONArray();
@@ -2185,6 +2402,7 @@ public class VeloAiTools {
         if (query.startsWith("@")) {
             query = query.substring(1);
         }
+        ensureDialogsLoaded(account, 0);
         ArrayList<TLRPC.Dialog> dialogs = new ArrayList<>(
                 MessagesController.getInstance(account).getDialogs(0));
         JSONArray list = new JSONArray();
