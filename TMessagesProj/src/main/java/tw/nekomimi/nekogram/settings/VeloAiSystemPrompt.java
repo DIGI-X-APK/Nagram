@@ -61,7 +61,7 @@ public class VeloAiSystemPrompt {
             + "- forward_messages{from_chat?,to_chat?,message_ids,drop_author?,hide_caption?,direct?,sender?}; forward_media{media_id,to_chat?,drop_author?,caption?,hide_caption?,direct?,sender?}.\n"
             + "- send_photo/send_file{chat?,path,caption?,direct?,sender?}; list_recent_stickers/list_saved_gifs{limit<=24}; search_gifs{query,limit}; send_sticker/send_gif{chat?,media_id,caption?(gif),direct?,sender?}.\n"
             + "- react_to_message{chat?,message_id,emoji} (empty emoji removes); press_button{chat?,message_id,button|button_index}; join_chat{chat: username or invite link}; start_bot{username,start_param?}.\n"
-            + "- view_screenshot{chat?,send_to?}; take_screenshot{chat?,caption?,open_chat?}.\n"
+            + "- view_screenshot{chat?}; take_screenshot{caption?,open_chat?}: screenshots go ONLY to you/Velo-AI chat, NEVER to any Telegram chat (hard lock in code; there is no send_to).\n"
             + "- get_members{chat?,filter:admins|recent|bots|search,query?,limit?,offset?}: members/admins list straight from Telegram, works without joining when Telegram allows.\n"
             + "- UI CONTROL: dump_screen{max_elements?}; tap{text|index|x,y,allow_destructive?}; long_press{text|index|x,y,allow_destructive?}; swipe{direction|x1,y1,x2,y2,duration_ms?}; press_back{}; type_text{text,clear_first?}; wait_screen{text?,timeout_ms?}. Every UI action returns the verified new screen.\n"
             + "- edit_message{chat?,message_id,text}; mark_read{chat?}; manage_folders{action:list/create/add/remove,folder_id?,folder_name?,chat?}.\n"

@@ -1,5 +1,7 @@
 package tw.nekomimi.nekogram.settings;
 
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.Context;
 import android.view.View;
 import android.widget.EditText;
@@ -26,6 +28,10 @@ public class VeloAiSettingsActivity extends UniversalFragment {
     private static final int ID_CLEAR = 6;
     private static final int ID_COMPACT = 7;
     private static final int ID_SHOW_WORK = 8;
+    private static final int ID_MCP_TOGGLE = 9;
+    private static final int ID_MCP_STATUS = 10;
+    private static final int ID_MCP_TOKEN = 11;
+    private static final int ID_MCP_REGEN = 12;
 
     @Override
     protected CharSequence getTitle() {
@@ -59,6 +65,19 @@ public class VeloAiSettingsActivity extends UniversalFragment {
         showWork.checked = VeloAiConfig.isShowAgentWork();
         items.add(showWork);
         items.add(UItem.asShadow("When on, the agent opens chats visibly while it works, so you see what it is doing. When off, it works in the background without changing your screen."));
+
+        items.add(UItem.asHeader("MCP server"));
+        UItem mcp = UItem.asCheck(ID_MCP_TOGGLE,
+                "MCP server (0.0.0.0:" + VeloAiConfig.MCP_PORT + ")");
+        mcp.checked = VeloAiConfig.isMcpEnabled();
+        items.add(mcp);
+        items.add(UItem.asButton(ID_MCP_STATUS, R.drawable.msg_settings,
+                "Server status", mcpStatusText()));
+        items.add(UItem.asButton(ID_MCP_TOKEN, R.drawable.baseline_vpn_key_24,
+                "MCP token", "tap to view / copy"));
+        items.add(UItem.asButton(ID_MCP_REGEN, R.drawable.msg_delete,
+                "Regenerate token", "old token stops working"));
+        items.add(UItem.asShadow(mcpShadowText()));
 
         items.add(UItem.asHeader("Memory"));
         items.add(UItem.asButton(ID_COMPACT, R.drawable.msg_select, "Compact memory",
@@ -94,6 +113,41 @@ public class VeloAiSettingsActivity extends UniversalFragment {
             if (listView != null && listView.adapter != null) {
                 listView.adapter.update(true);
             }
+        } else if (item.id == ID_MCP_TOGGLE) {
+            boolean enabled = !VeloAiConfig.isMcpEnabled();
+            VeloAiConfig.setMcpEnabled(enabled);
+            if (enabled) {
+                VeloAiConfig.getMcpToken(); // generate on first enable
+                try {
+                    VeloMcpService.start(context);
+                } catch (Throwable e) {
+                    VeloAiConfig.setMcpEnabled(false);
+                    Toast.makeText(context,
+                            "Could not start MCP server: " + e.getMessage(),
+                            Toast.LENGTH_LONG).show();
+                }
+            } else {
+                VeloMcpService.stop(context);
+            }
+            if (listView != null && listView.adapter != null) {
+                listView.adapter.update(true);
+            }
+        } else if (item.id == ID_MCP_STATUS) {
+            if (listView != null && listView.adapter != null) {
+                listView.adapter.update(true);
+            }
+            Toast.makeText(ApplicationLoader.applicationContext,
+                    mcpStatusText(), Toast.LENGTH_LONG).show();
+        } else if (item.id == ID_MCP_TOKEN) {
+            showTokenDialog(context);
+        } else if (item.id == ID_MCP_REGEN) {
+            VeloAiConfig.regenerateMcpToken();
+            Toast.makeText(ApplicationLoader.applicationContext,
+                    "New MCP token generated; the old one no longer works",
+                    Toast.LENGTH_LONG).show();
+            if (listView != null && listView.adapter != null) {
+                listView.adapter.update(true);
+            }
         } else if (item.id == ID_CLEAR) {
             VeloAiController.getInstance().clearHistory();
             VeloAiDialog.clearHistory(UserConfig.selectedAccount);
@@ -109,10 +163,80 @@ public class VeloAiSettingsActivity extends UniversalFragment {
         }
     }
 
+    private static String mcpStatusText() {
+        if (VeloMcpServer.isRunning()) {
+            ArrayList<String> ips = VeloMcpServer.getLocalIpAddresses();
+            return ips.isEmpty() ? "running" : "running · " + ips.get(0);
+        }
+        if (VeloAiConfig.isMcpEnabled()) {
+            String error = VeloMcpServer.getLastError();
+            return error.isEmpty() ? "starting..." : "error: " + error;
+        }
+        return "stopped";
+    }
+
+    private static String mcpShadowText() {
+        StringBuilder sb = new StringBuilder();
+        sb.append("Full MCP control (all tools + UI) for your laptop agent at ");
+        ArrayList<String> ips = VeloMcpServer.getLocalIpAddresses();
+        if (ips.isEmpty()) {
+            sb.append("http://<phone-ip>:").append(VeloAiConfig.MCP_PORT);
+        } else {
+            for (int i = 0; i < ips.size(); i++) {
+                if (i > 0) {
+                    sb.append(" or ");
+                }
+                sb.append("http://").append(ips.get(i)).append(":")
+                        .append(VeloAiConfig.MCP_PORT);
+            }
+        }
+        sb.append(". Off by default; every request needs the token above. "
+                + "Screenshots go only to the caller, never to a Telegram chat.");
+        String error = VeloMcpServer.getLastError();
+        if (!error.isEmpty() && !VeloMcpServer.isRunning()) {
+            sb.append(" Last error: ").append(error);
+        }
+        return sb.toString();
+    }
+
+    private void showTokenDialog(Context context) {
+        if (context == null) {
+            return;
+        }
+        final String token = VeloAiConfig.getMcpToken();
+        EditText input = new EditText(context);
+        input.setText(token);
+        input.setKeyListener(null);
+        input.setSelection(token.length());
+        new android.app.AlertDialog.Builder(context)
+                .setTitle("MCP token")
+                .setMessage("Paste this as: Authorization: Bearer <token>")
+                .setView(input)
+                .setPositiveButton("Copy", (dialog, which) -> {
+                    ClipboardManager clipboard = (ClipboardManager) context
+                            .getSystemService(Context.CLIPBOARD_SERVICE);
+                    if (clipboard != null) {
+                        clipboard.setPrimaryClip(
+                                ClipData.newPlainText("MCP token", token));
+                    }
+                    Toast.makeText(ApplicationLoader.applicationContext,
+                            "Token copied", Toast.LENGTH_SHORT).show();
+                })
+                .setNegativeButton("Close", null)
+                .show();
+    }
+
     @Override
     public void onResume() {
         super.onResume();
         applyBubble(VeloAiConfig.isBubbleEnabled());
+        // If MCP was left on but the process/service died, bring it back.
+        if (VeloAiConfig.isMcpEnabled() && !VeloMcpServer.isRunning()) {
+            try {
+                VeloMcpService.start(ApplicationLoader.applicationContext);
+            } catch (Throwable ignored) {
+            }
+        }
         if (listView != null && listView.adapter != null) {
             listView.adapter.update(true);
         }

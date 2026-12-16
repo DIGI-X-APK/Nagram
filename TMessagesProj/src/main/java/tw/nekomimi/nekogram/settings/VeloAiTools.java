@@ -75,6 +75,35 @@ import java.util.concurrent.atomic.AtomicReference;
 public class VeloAiTools {
 
     // ------------------------------------------------------------------
+    // velo26 MCP strict mode: set by the MCP server on its worker thread
+    // for the duration of one tool call. In this mode there is NO
+    // "current chat" fallback in resolveChatOrCurrent, and destructive
+    // tools require confirm=true in the arguments. The in-app agent does
+    // not set this flag and keeps its previous behaviour.
+    // ------------------------------------------------------------------
+
+    private static final ThreadLocal<Boolean> MCP_MODE = new ThreadLocal<>();
+
+    public static void setMcpMode(boolean on) {
+        if (on) {
+            MCP_MODE.set(Boolean.TRUE);
+        } else {
+            MCP_MODE.remove();
+        }
+    }
+
+    public static boolean isMcpMode() {
+        return Boolean.TRUE.equals(MCP_MODE.get());
+    }
+
+    /** Error text used when a destructive MCP call lacks confirm=true. */
+    private static String confirmRequiredError(String tool) {
+        return tool + " refused: confirm=true is required for this "
+                + "destructive action. Retry with confirm=true only when "
+                + "the user explicitly ordered this exact action.";
+    }
+
+    // ------------------------------------------------------------------
     // Tool definitions (OpenAI function-calling format)
     // ------------------------------------------------------------------
 
@@ -94,8 +123,11 @@ public class VeloAiTools {
                     obj(prop("account", "integer", "account index number from list_accounts"),
                         prop("phone", "string", "phone number with country code, no + and no spaces")),
                     arr()));
-            tools.put(function("list_dialogs", "Recent chats of the current account.",
-                    obj(prop("limit", "integer", "how many chats, default 30, max 100")),
+            tools.put(function("list_dialogs", "Recent chats of the current account, newest first. folder_id filters by chat folder (0 = all chats; folder ids come from manage_folders list). unread_only=true returns only chats with unread messages. offset paginates.",
+                    obj(prop("limit", "integer", "how many chats, default 30, max 100"),
+                        prop("folder_id", "integer", "chat folder id, default 0 (all chats)"),
+                        prop("unread_only", "boolean", "true to return only chats with unread messages/mentions"),
+                        prop("offset", "integer", "pagination offset into the dialog list, default 0")),
                     arr()));
             tools.put(function("read_messages", "Read messages of a chat (newest first), including media kind, reply-to, inline buttons, links and reactions. Pagination: pass before_id = oldest_id from the previous page to read older messages; repeat until has_more is false to reach the first message of the chat. Works for public channels you have not joined. With direct=true on a channel, reads its direct-messages (monoforum) thread instead; sender (username or id) selects one sender's thread when you manage the channel.",
                     obj(prop("chat", "string", CHAT_ARG),
@@ -240,13 +272,11 @@ public class VeloAiTools {
             tools.put(function("join_chat", "Join a public channel/group by username, or join by invite link.",
                     obj(prop("chat", "string", "username without @, or invite link like https://t.me/+AbCdEf (required)")),
                     arr("chat")));
-            tools.put(function("view_screenshot", "Capture a FRESH screenshot of the screen right now and look at it yourself (the image is shown to you). With chat, opens that chat first, then captures it. Optionally also send it to a chat with send_to.",
-                    obj(prop("chat", "string", "optional chat to open before capturing: " + CHAT_ARG),
-                        prop("send_to", "string", "optional chat to also send the screenshot to: " + CHAT_ARG)),
+            tools.put(function("view_screenshot", "Capture a FRESH screenshot of the screen right now and look at it yourself (the image is shown to you). With chat, opens that chat first, then captures it. Screenshots are NEVER sent to any Telegram chat (velo26 safety lock).",
+                    obj(prop("chat", "string", "optional chat to open before capturing: " + CHAT_ARG)),
                     arr()));
-            tools.put(function("take_screenshot", "Send a FRESH screenshot of the user's screen as a photo. With open_chat, opens that chat first, then captures it.",
-                    obj(prop("chat", "string", CHAT_ARG),
-                        prop("caption", "string", "optional caption text"),
+            tools.put(function("take_screenshot", "Capture a FRESH screenshot of the screen and look at it yourself; it is also shown in this Velo-AI chat. It is NEVER sent to any Telegram chat (velo26 safety lock). With open_chat, opens that chat first, then captures it.",
+                    obj(prop("caption", "string", "optional caption text for the Velo-AI chat copy"),
                         prop("open_chat", "string", "optional chat to open before capturing: " + CHAT_ARG)),
                     arr()));
             tools.put(function("edit_message", "Edit the text of a message the user sent (or a message they can edit).",
@@ -754,6 +784,18 @@ public class VeloAiTools {
         if (c.isEmpty() || c.equalsIgnoreCase("this chat") || c.equalsIgnoreCase("here")
                 || c.equalsIgnoreCase("current") || c.equalsIgnoreCase("current chat")
                 || c.equalsIgnoreCase("this") || c.equalsIgnoreCase("same chat")) {
+            if (isMcpMode()) {
+                // velo26 MCP safety lock: never guess a target chat. List
+                // the candidates and let the caller name one explicitly.
+                long did0 = VeloAiController.getInstance().getCurrentChatDialogId();
+                String current = did0 == 0 ? "none open"
+                        : "\"" + chatTitle(account, did0) + "\" (id " + did0 + ")";
+                throw new Exception("explicit chat is required for this MCP "
+                        + "tool call; refusing to guess a target. Candidates: "
+                        + "current chat " + current + ", Saved Messages "
+                        + "(chat=\"saved\"). Pass chat as an exact username "
+                        + "or numeric dialog id.");
+            }
             long did = VeloAiController.getInstance().getCurrentChatDialogId();
             if (did == 0) {
                 throw new Exception("no chat is currently open and none was named; ask the user which chat");
@@ -1698,11 +1740,25 @@ public class VeloAiTools {
 
     private static String listDialogs(JSONObject args, int account) throws Exception {
         int limit = Math.max(1, Math.min(100, args.optInt("limit", 30)));
+        // velo26: folder filter (0 = all chats) + unread-only + offset paging.
+        int folderId = args.optInt("folder_id", 0);
+        int offset = Math.max(0, args.optInt("offset", 0));
+        boolean unreadOnly = args.optBoolean("unread_only", false);
         ArrayList<TLRPC.Dialog> dialogs = new ArrayList<>(
-                MessagesController.getInstance(account).getDialogs(0));
+                MessagesController.getInstance(account).getDialogs(folderId));
         JSONArray list = new JSONArray();
         int n = 0;
+        int skipped = 0;
+        int matched = 0;
         for (TLRPC.Dialog d : dialogs) {
+            if (unreadOnly && d.unread_count <= 0 && d.unread_mentions_count <= 0) {
+                continue;
+            }
+            matched++;
+            if (skipped < offset) {
+                skipped++;
+                continue;
+            }
             if (n >= limit) {
                 break;
             }
@@ -1711,11 +1767,19 @@ public class VeloAiTools {
             o.put("title", chatTitle(account, d.id));
             o.put("type", dialogType(account, d));
             o.put("unread", d.unread_count);
+            o.put("unread_mentions", d.unread_mentions_count);
+            o.put("pinned", d.pinned);
+            o.put("folder_id", d.folder_id);
             o.put("last_message_date", d.last_message_date);
             list.put(o);
             n++;
         }
-        return ok("dialogs", list);
+        JSONObject data = new JSONObject();
+        data.put("dialogs", list);
+        data.put("folder_id", folderId);
+        data.put("matched", matched);
+        data.put("has_more", matched > offset + n);
+        return ok(data);
     }
 
     private static String readMessages(JSONObject args, int account) throws Exception {
@@ -4417,23 +4481,59 @@ public class VeloAiTools {
         JSONObject data = new JSONObject();
         data.put("screenshot", true);
         data.put("note", "the fresh screenshot image is attached below; look at it");
+        // velo26 safety lock: screenshots are NEVER sent to a Telegram chat.
+        // (This tool previously accepted send_to and could deliver a screen
+        // capture to a wrong chat; that capability is removed entirely.)
         if (args.has("send_to") && !args.optString("send_to", "").isEmpty()) {
-            Resolved r = resolveChatOrCurrent(account, args.optString("send_to", ""));
-            String sent = sendPhotoFile(account, r, shot, "");
-            data.put("sent_to", r.title);
-            data.put("send_result", new JSONObject(sent));
+            data.put("send_to_ignored", true);
+            data.put("send_to_note", "screenshots are never sent to Telegram "
+                    + "chats; the image went only to the caller/Velo-AI");
         }
         return ok(data);
     }
 
+    /**
+     * velo26: take_screenshot no longer sends the capture to any real chat.
+     * The fresh screenshot goes only to the Velo-AI chat (as a local photo)
+     * and to the model's vision queue. The MCP server uses
+     * {@link #captureScreenshotOnly} and returns the image to its caller.
+     */
     private static String takeScreenshot(JSONObject args, int account) throws Exception {
-        Resolved r = resolveChatOrCurrent(account, args.optString("chat", ""));
         File shot = captureFreshForChat(account, args.optString("open_chat", ""));
         if (shot == null || !shot.isFile()) {
             return error("could not capture the screen (protected screen, "
                     + "navigation failed, or app window not open)");
         }
-        return sendPhotoFile(account, r, shot, args.optString("caption", ""));
+        VeloAiController.getInstance().queuePendingImage(shot, "screenshot");
+        boolean shown = VeloAiDialog.appendLocalPhotoFile(account, shot,
+                args.optString("caption", ""), false);
+        JSONObject data = new JSONObject();
+        data.put("screenshot", true);
+        data.put("delivered_to", "Velo-AI chat only");
+        data.put("shown_in_velo_ai_chat", shown);
+        data.put("note", "the fresh screenshot image is attached below; look "
+                + "at it. Nothing was sent to any Telegram chat.");
+        return ok(data);
+    }
+
+    /**
+     * MCP entry point (velo26): captures a fresh screenshot and returns the
+     * file to the MCP server, which returns it ONLY to the MCP caller as an
+     * image content block. This method has no code path that sends anything
+     * to any Telegram chat. With a non-empty chat argument that chat is
+     * opened first (explicitly named by the caller); empty/ambiguous means
+     * "the screen as it is now".
+     */
+    public static File captureScreenshotOnly(int account, String chat)
+            throws Exception {
+        String c = chat == null ? "" : chat.trim();
+        if (c.isEmpty() || c.equalsIgnoreCase("this chat")
+                || c.equalsIgnoreCase("here") || c.equalsIgnoreCase("current")
+                || c.equalsIgnoreCase("current chat")
+                || c.equalsIgnoreCase("this") || c.equalsIgnoreCase("same chat")) {
+            c = "";
+        }
+        return captureFreshForChat(account, c);
     }
 
     /** Sends a local photo file, server-verified for real chats. */
@@ -4513,6 +4613,9 @@ public class VeloAiTools {
     }
 
     private static String deleteMessages(JSONObject args, int account) throws Exception {
+        if (isMcpMode() && !args.optBoolean("confirm", false)) {
+            return error(confirmRequiredError("delete_messages"));
+        }
         Resolved r = resolveChatOrCurrent(account, args.optString("chat", ""));
         if (r.isVeloAi()) {
             return error("cannot delete messages in the Velo-AI chat itself");
@@ -4564,6 +4667,9 @@ public class VeloAiTools {
     }
 
     private static String deleteChatHistory(JSONObject args, int account) throws Exception {
+        if (isMcpMode() && !args.optBoolean("confirm", false)) {
+            return error(confirmRequiredError("delete_chat_history"));
+        }
         Resolved r = resolveChatOrCurrent(account, args.optString("chat", ""));
         if (r.isVeloAi()) {
             return error("cannot delete the Velo-AI chat itself");
@@ -4597,6 +4703,9 @@ public class VeloAiTools {
     }
 
     private static String leaveChat(JSONObject args, int account) throws Exception {
+        if (isMcpMode() && !args.optBoolean("confirm", false)) {
+            return error(confirmRequiredError("leave_chat"));
+        }
         Resolved r = resolveChatOrCurrent(account, args.optString("chat", ""));
         if (r.isVeloAi()) {
             return error("cannot leave the Velo-AI chat itself");
@@ -4696,22 +4805,19 @@ public class VeloAiTools {
         int index = args.has("index") ? args.optInt("index", -1) : -1;
         int x = args.has("x") ? args.optInt("x", -1) : -1;
         int y = args.has("y") ? args.optInt("y", -1) : -1;
-        if (isDestructiveLabel(text)
-                && !args.optBoolean("allow_destructive", false)) {
+        boolean allowDestructive = args.optBoolean("allow_destructive", false)
+                || args.optBoolean("confirm", false);
+        if (isDestructiveLabel(text) && !allowDestructive) {
             return error("refused: \"" + text + "\" is a destructive "
                     + "button. Only tap it when the user explicitly ordered "
                     + "that exact action, then retry with "
                     + "allow_destructive=true");
         }
-        JSONObject result = VeloAiUi.tap(text, index, x, y, longPress);
-        if (isDestructiveLabel(result.optString("tapped", ""))
-                && !args.optBoolean("allow_destructive", false)) {
-            // The tap already happened via index/coords; report honestly
-            // instead of hiding it. (Text taps are blocked above.)
-            result.put("warning", "tapped a destructive-labelled element "
-                    + "without allow_destructive; tell the user exactly "
-                    + "what happened");
-        }
+        // velo26: VeloAiUi.tap now also blocks destructive elements tapped
+        // by index or by coordinates BEFORE dispatch (it throws, which
+        // execute() turns into an error result). No tap happens first.
+        JSONObject result = VeloAiUi.tap(text, index, x, y, longPress,
+                allowDestructive);
         return ok(result);
     }
 

@@ -323,6 +323,24 @@ public class VeloAiController {
         queuePendingImage(file, null);
     }
 
+    // [VELO-AI MCP] Per-thread capture: the MCP server runs tools on its own
+    // thread and must receive exactly the preview images that thread queued,
+    // without stealing the in-app agent's pending images. beginThread...
+    // arms capture on the calling thread; queuePendingImage also records
+    // into it while armed.
+    private static final ThreadLocal<ArrayList<PendingImage>> threadImages =
+            new ThreadLocal<>();
+
+    public void beginThreadImageCapture() {
+        threadImages.set(new ArrayList<PendingImage>());
+    }
+
+    public List<PendingImage> drainThreadImages() {
+        ArrayList<PendingImage> captured = threadImages.get();
+        threadImages.remove();
+        return captured == null ? new ArrayList<PendingImage>() : captured;
+    }
+
     /** Queues a labelled image (label shown to the model before the image). */
     public void queuePendingImage(File file, String label) {
         if (file == null) {
@@ -331,6 +349,10 @@ public class VeloAiController {
         synchronized (pendingImages) {
             pendingImages.add(file);
             pendingImageLabels.add(label);
+        }
+        ArrayList<PendingImage> captured = threadImages.get();
+        if (captured != null) {
+            captured.add(new PendingImage(file, label));
         }
     }
 

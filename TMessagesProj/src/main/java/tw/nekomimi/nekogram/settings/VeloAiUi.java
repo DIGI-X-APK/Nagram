@@ -61,10 +61,17 @@ public class VeloAiUi {
         boolean scrollable;
         boolean editable;
         boolean enabled = true;
+        boolean selected;
+        boolean checked;
+        boolean hasChecked;
+        int windowIndex;
     }
 
     private static volatile List<El> lastElements = new ArrayList<>();
     private static volatile String lastSignature = "";
+    /** Set by allRoots(): true when separate windows could be read. */
+    private static volatile boolean lastRootsReadable;
+    private static volatile int lastRootsCount;
 
     // ------------------------------------------------------------------
     // Public API (agent thread)
@@ -91,7 +98,8 @@ public class VeloAiUi {
      * what was tapped and the verified new screen.
      */
     public static JSONObject tap(String text, int index, int x, int y,
-                                 boolean longPress) throws Exception {
+                                 boolean longPress, boolean allowDestructive)
+            throws Exception {
         String before = currentSignature();
         JSONObject action = runUi(() -> {
             VeloAiBubble.dismissPopup();
@@ -130,6 +138,22 @@ public class VeloAiUi {
                                 ? ": \"" + text + "\" is not on screen; "
                                         + "dump_screen to see what is"
                                 : " (bad index/coordinates)"));
+            }
+            // velo26 MCP safety: destructive elements are blocked BEFORE
+            // dispatch for every addressing mode (text, index and raw
+            // coordinates), not only for text taps.
+            if (!allowDestructive) {
+                String label = matched;
+                if (label == null || label.isEmpty()) {
+                    label = labelAtPoint(lastElements, tapX, tapY);
+                }
+                if (isDestructiveLabel(label)) {
+                    throw new Exception("refused: this tap would hit the "
+                            + "destructive element \"" + label + "\". Only "
+                            + "tap it when the user explicitly ordered that "
+                            + "exact action, then retry with "
+                            + "allow_destructive=true (MCP: confirm=true)");
+                }
             }
             if (root == null) {
                 root = topRoot();
@@ -403,25 +427,28 @@ public class VeloAiUi {
             item.put("bounds", new JSONArray()
                     .put(el.bounds.left).put(el.bounds.top)
                     .put(el.bounds.right).put(el.bounds.bottom));
-            if (el.clickable) {
-                item.put("clickable", true);
-            }
-            if (el.longClickable) {
-                item.put("long_clickable", true);
-            }
-            if (el.scrollable) {
-                item.put("scrollable", true);
-            }
-            if (el.editable) {
-                item.put("editable", true);
-            }
-            if (!el.enabled) {
-                item.put("enabled", false);
+            item.put("window", el.windowIndex);
+            item.put("clickable", el.clickable);
+            item.put("long_clickable", el.longClickable);
+            item.put("scrollable", el.scrollable);
+            item.put("editable", el.editable);
+            item.put("enabled", el.enabled);
+            item.put("selected", el.selected);
+            if (el.hasChecked) {
+                item.put("checked", el.checked);
             }
             array.put(item);
         }
         screen.put("elements", array);
         screen.put("elements_total", elements.size());
+        screen.put("windows", Math.max(1, lastRootsCount));
+        screen.put("all_windows_readable", lastRootsReadable);
+        if (!lastRootsReadable) {
+            screen.put("windows_note", "separate windows (dialogs, popup "
+                    + "menus, bottom sheets) could NOT be read on this "
+                    + "device; only the main window is listed. Use "
+                    + "take_screenshot and tap by coordinates for those.");
+        }
         if (elements.size() > count) {
             screen.put("note", "element list truncated; scroll and dump again");
         }
@@ -440,6 +467,8 @@ public class VeloAiUi {
         for (El el : elements) {
             sb.append(el.text).append(';').append(el.desc).append(';')
                     .append(el.bounds.left).append(',').append(el.bounds.top)
+                    .append(el.checked ? 'C' : '-')
+                    .append(el.selected ? 'S' : '-')
                     .append('|');
             if (sb.length() > 8000) {
                 break;
@@ -449,19 +478,35 @@ public class VeloAiUi {
                 + ":" + elements.size();
     }
 
-    /** UI thread only. */
+    /** UI thread only. velo26: collects from EVERY window root (main window
+     *  plus dialogs/popups/bottom sheets), tagging each element with its
+     *  window index, instead of only the top root. */
     private static List<El> collectElements() {
         List<El> out = new ArrayList<>();
-        View root = topRoot();
-        if (root == null) {
+        LaunchActivity activity = LaunchActivity.instance;
+        if (activity == null || activity.getWindow() == null) {
             return out;
         }
-        collectFrom(root, root, out, 0);
+        View decor = activity.getWindow().getDecorView();
+        if (decor == null) {
+            return out;
+        }
+        List<View> roots = allRoots(decor);
+        // Topmost window first (dialogs/popups were added last), so a
+        // 400-element collection cap can never be crowded out by the main
+        // window behind a menu/dialog.
+        for (int wi = roots.size() - 1; wi >= 0; wi--) {
+            View root = roots.get(wi);
+            if (root != null && root.getVisibility() == View.VISIBLE
+                    && root.getWidth() > 0 && root.getHeight() > 0) {
+                collectFrom(root, root, out, 0, wi);
+            }
+        }
         return out;
     }
 
     private static void collectFrom(View view, View root, List<El> out,
-                                    int depth) {
+                                    int depth, int windowIndex) {
         if (view == null || depth > 40 || out.size() >= 400) {
             return;
         }
@@ -507,13 +552,32 @@ public class VeloAiUi {
                 el.scrollable = scrollable;
                 el.editable = editable;
                 el.enabled = view.isEnabled();
+                el.selected = view.isSelected();
+                el.windowIndex = windowIndex;
+                // checked state: CompoundButton directly, or any view type
+                // exposing a public isChecked() (Telegram custom switches).
+                if (view instanceof android.widget.CompoundButton) {
+                    el.checked = ((android.widget.CompoundButton) view).isChecked();
+                    el.hasChecked = true;
+                } else {
+                    try {
+                        Method m = view.getClass().getMethod("isChecked");
+                        if (m.getReturnType() == boolean.class) {
+                            Object v = m.invoke(view);
+                            el.checked = v instanceof Boolean && (Boolean) v;
+                            el.hasChecked = true;
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                }
                 out.add(el);
             }
         }
         if (view instanceof ViewGroup) {
             ViewGroup group = (ViewGroup) view;
             for (int i = 0; i < group.getChildCount(); i++) {
-                collectFrom(group.getChildAt(i), root, out, depth + 1);
+                collectFrom(group.getChildAt(i), root, out, depth + 1,
+                        windowIndex);
             }
         }
     }
@@ -564,6 +628,43 @@ public class VeloAiUi {
             }
         }
         return sb.toString().trim();
+    }
+
+    /** Destructive labels (velo26): same list as the tool layer guard. */
+    private static boolean isDestructiveLabel(String text) {
+        if (text == null) {
+            return false;
+        }
+        String t = text.trim().toLowerCase();
+        String[] words = {"delete", "remove", "log out", "logout", "pay",
+                "buy", "leave", "block", "clear history", "deactivate",
+                "حذف", "خروج از حساب", "پرداخت", "خرید", "ترک", "مسدود",
+                "پاک کردن", "لغو عضویت"};
+        for (String w : words) {
+            if (t.equals(w) || t.startsWith(w + " ") || t.endsWith(" " + w)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** Label (text or description) of the smallest element containing a point. */
+    private static String labelAtPoint(List<El> elements, int x, int y) {
+        String best = "";
+        long bestArea = Long.MAX_VALUE;
+        for (El el : elements) {
+            if (el.bounds.contains(x, y)) {
+                long area = (long) el.bounds.width() * el.bounds.height();
+                if (area < bestArea) {
+                    String label = !el.text.isEmpty() ? el.text : el.desc;
+                    if (!label.isEmpty()) {
+                        best = label;
+                        bestArea = area;
+                    }
+                }
+            }
+        }
+        return best;
     }
 
     private static El findByText(List<El> elements, String query) {
@@ -634,6 +735,7 @@ public class VeloAiUi {
      */
     private static List<View> allRoots(View decor) {
         List<View> roots = new ArrayList<>();
+        boolean readable = false;
         try {
             Class<?> wmgClass = Class.forName("android.view.WindowManagerGlobal");
             Method getInstance = wmgClass.getMethod("getInstance");
@@ -642,6 +744,7 @@ public class VeloAiUi {
             viewsField.setAccessible(true);
             Object views = viewsField.get(wmg);
             if (views instanceof List) {
+                readable = true;
                 for (Object v : (List<?>) views) {
                     if (v instanceof View) {
                         roots.add((View) v);
@@ -654,6 +757,8 @@ public class VeloAiUi {
         if (!roots.contains(decor)) {
             roots.add(0, decor);
         }
+        lastRootsReadable = readable;
+        lastRootsCount = roots.size();
         return roots;
     }
 

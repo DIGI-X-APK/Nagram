@@ -5,6 +5,8 @@ import android.content.SharedPreferences;
 
 import org.telegram.messenger.ApplicationLoader;
 
+import java.security.SecureRandom;
+
 /**
  * Velo-AI settings: the AI provider the assistant talks to.
  * The API key is entered by the user in the app and stored in app-private
@@ -152,5 +154,50 @@ public class VeloAiConfig {
 
     public static int getLastChatAccount() {
         return prefs().getInt("last_chat_account", -1);
+    }
+
+    // ------------------------------------------------------------------
+    // MCP server (velo26): LAN JSON-RPC server on 0.0.0.0:9010, OFF by
+    // default. The token is generated on the phone and stored only in
+    // app-private preferences; it is never hardcoded or committed.
+    // ------------------------------------------------------------------
+
+    public static final int MCP_PORT = 9010;
+
+    /** MCP server on/off (default OFF; the user turns it on in settings). */
+    public static boolean isMcpEnabled() {
+        return prefs().getBoolean("mcp_enabled", false);
+    }
+
+    public static void setMcpEnabled(boolean enabled) {
+        prefs().edit().putBoolean("mcp_enabled", enabled).apply();
+    }
+
+    /** The MCP bearer token, generated on first use. Empty never happens. */
+    public static String getMcpToken() {
+        String token = prefs().getString("mcp_token", "");
+        if (token == null || token.trim().isEmpty()) {
+            token = generateMcpToken();
+            prefs().edit().putString("mcp_token", token).apply();
+        }
+        return token.trim();
+    }
+
+    /** Generates and stores a fresh MCP token; the old one stops working. */
+    public static String regenerateMcpToken() {
+        String token = generateMcpToken();
+        prefs().edit().putString("mcp_token", token).apply();
+        return token;
+    }
+
+    private static String generateMcpToken() {
+        byte[] bytes = new byte[32];
+        new SecureRandom().nextBytes(bytes);
+        StringBuilder sb = new StringBuilder(64);
+        for (byte b : bytes) {
+            sb.append(Character.forDigit((b >> 4) & 0xF, 16));
+            sb.append(Character.forDigit(b & 0xF, 16));
+        }
+        return sb.toString();
     }
 }
