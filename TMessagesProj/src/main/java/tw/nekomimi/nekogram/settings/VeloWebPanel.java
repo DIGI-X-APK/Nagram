@@ -112,7 +112,8 @@ public class VeloWebPanel {
 
     /** Returns a response for panel/settings routes, or null. */
     public static NanoHTTPD.Response handle(NanoHTTPD.IHTTPSession session,
-                                             ExecutorService toolExecutor) {
+                                             ExecutorService toolExecutor,
+                                             ExecutorService webExecutor) {
         try {
             String uri = session.getUri();
             if (uri == null) {
@@ -123,7 +124,7 @@ public class VeloWebPanel {
             // velo28: Telegram web UI + its data API live here too.
             if (uri.startsWith("/api/tg/") || uri.equals("/app")
                     || uri.equals("/app.css") || uri.equals("/app.js")) {
-                return VeloWebApi.handle(session, toolExecutor);
+                return VeloWebApi.handle(session, toolExecutor, webExecutor);
             }
             switch (uri) {
                 case "/":

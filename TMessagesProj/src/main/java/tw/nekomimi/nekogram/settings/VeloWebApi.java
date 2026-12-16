@@ -2,6 +2,7 @@ package tw.nekomimi.nekogram.settings;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
+import org.telegram.messenger.ApplicationLoader;
 import org.telegram.messenger.FileLoader;
 import org.telegram.messenger.FileLog;
 import org.telegram.messenger.ImageLocation;
@@ -11,6 +12,7 @@ import org.telegram.messenger.UserConfig;
 import org.telegram.tgnet.TLObject;
 import org.telegram.tgnet.TLRPC;
 
+import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
@@ -19,11 +21,13 @@ import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.zip.GZIPOutputStream;
 
 import fi.iki.elonen.NanoHTTPD;
 
@@ -51,10 +55,28 @@ public class VeloWebApi {
 
     private static final int MAX_TOOL_BODY_BYTES = 64 * 1024 * 1024;
     private static final long TOOL_TIMEOUT_SECONDS = 120;
+    /** velo29: read-only results are reused for this long. The cache key
+     *  contains the account's live-change version, so any Telegram event
+     *  (new/edit/delete/read/typing) produces a fresh key immediately;
+     *  the TTL only bounds entries whose event never arrived. */
+    private static final long TOOL_CACHE_TTL_MS = 15000;
+    private static final int TOOL_CACHE_MAX = 200;
+
+    private static final String[] APP_FILES = {
+            "app.html", "app.css", "app.js"};
+    private static final String[] APP_MIMES = {
+            "text/html; charset=utf-8",
+            "text/css; charset=utf-8",
+            "text/javascript; charset=utf-8"};
+    private static final byte[][] APP_BYTES = new byte[3][];
+    private static final String[] APP_ETAGS = new String[3];
+    private static final Object APP_LOCK = new Object();
 
     /** Data-level tools the web UI may call. UI tools/screenshots and
      *  switch_account are deliberately absent. */
     private static final HashSet<String> ALLOWED_TOOLS = new HashSet<>();
+    /** Read-only subset that may be answered from the short-lived cache. */
+    private static final HashSet<String> CACHEABLE_TOOLS = new HashSet<>();
     static {
         ALLOWED_TOOLS.add("list_accounts");
         ALLOWED_TOOLS.add("list_chats");
@@ -89,26 +111,50 @@ public class VeloWebApi {
         ALLOWED_TOOLS.add("set_dialog_archive");
         ALLOWED_TOOLS.add("block_user");
         ALLOWED_TOOLS.add("unblock_user");
+
+        CACHEABLE_TOOLS.add("list_chats");
+        CACHEABLE_TOOLS.add("read_messages");
+        CACHEABLE_TOOLS.add("chat_info");
+        CACHEABLE_TOOLS.add("get_members");
+        CACHEABLE_TOOLS.add("search_chats");
+        CACHEABLE_TOOLS.add("search_messages");
+        CACHEABLE_TOOLS.add("global_search");
+        CACHEABLE_TOOLS.add("manage_folders");
+        CACHEABLE_TOOLS.add("list_recent_stickers");
+        CACHEABLE_TOOLS.add("list_saved_gifs");
+        CACHEABLE_TOOLS.add("search_gifs");
+    }
+
+    private static final LinkedHashMap<String, ToolCacheEntry> TOOL_CACHE =
+            new LinkedHashMap<>(64, 0.75f, true);
+    private static final Object TOOL_CACHE_LOCK = new Object();
+
+    private static final class ToolCacheEntry {
+        final long at;
+        final JSONObject value;
+
+        ToolCacheEntry(long at, JSONObject value) {
+            this.at = at;
+            this.value = value;
+        }
     }
 
     public static NanoHTTPD.Response handle(NanoHTTPD.IHTTPSession session,
-                                             ExecutorService toolExecutor) {
+                                             ExecutorService toolExecutor,
+                                             ExecutorService webExecutor) {
         try {
             String uri = session.getUri();
             boolean get = NanoHTTPD.Method.GET.equals(session.getMethod());
             boolean post = NanoHTTPD.Method.POST.equals(session.getMethod());
             switch (uri) {
                 case "/app":
-                    return get ? VeloWebPanel.asset("app.html", "text/html")
-                            : null;
+                    return get ? appAsset(0, session) : null;
                 case "/app.css":
-                    return get ? VeloWebPanel.asset("app.css", "text/css")
-                            : null;
+                    return get ? appAsset(1, session) : null;
                 case "/app.js":
-                    return get ? VeloWebPanel.asset("app.js", "text/javascript")
-                            : null;
+                    return get ? appAsset(2, session) : null;
                 case "/api/tg/accounts":
-                    return get ? accountsResponse() : null;
+                    return get ? accountsResponse(session) : null;
                 case "/api/tg/avatar":
                     return get ? avatarResponse(session) : null;
                 case "/api/tg/media":
@@ -116,7 +162,7 @@ public class VeloWebApi {
                 case "/api/tg/changes":
                     return get ? changesResponse(session) : null;
                 case "/api/tg/tool":
-                    return post ? toolResponse(session, toolExecutor) : null;
+                    return post ? toolResponse(session, webExecutor) : null;
                 default:
                     return null;
             }
@@ -137,10 +183,50 @@ public class VeloWebApi {
     }
 
     // ------------------------------------------------------------------
+    // Bundled app assets: read once, revalidate with ETag, gzip on the wire
+    // ------------------------------------------------------------------
+
+    private static NanoHTTPD.Response appAsset(int index,
+                                                NanoHTTPD.IHTTPSession session)
+            throws Exception {
+        byte[] bytes;
+        String etag;
+        synchronized (APP_LOCK) {
+            if (APP_BYTES[index] == null) {
+                APP_BYTES[index] = readAsset(APP_FILES[index]);
+                APP_ETAGS[index] = "\"" + APP_BYTES[index].length + "-"
+                        + Integer.toHexString(java.util.Arrays.hashCode(
+                                APP_BYTES[index])) + "\"";
+            }
+            bytes = APP_BYTES[index];
+            etag = APP_ETAGS[index];
+        }
+        // no-cache: revalidate every load (ETag makes it a 304), so an
+        // app update can never be hidden behind a year-long max-age.
+        return bytesResponse(session, bytes, APP_MIMES[index], etag,
+                "no-cache", true);
+    }
+
+    // ------------------------------------------------------------------
     // Accounts (direct read: unread totals, flags, used-star)
     // ------------------------------------------------------------------
 
-    private static NanoHTTPD.Response accountsResponse() throws Exception {
+    private static volatile JSONObject accountsCache;
+    private static volatile long accountsCacheAt;
+
+    private static NanoHTTPD.Response accountsResponse(
+            NanoHTTPD.IHTTPSession session) throws Exception {
+        long now = System.currentTimeMillis();
+        JSONObject cached = accountsCache;
+        if (cached == null || now - accountsCacheAt > 2500) {
+            cached = buildAccounts();
+            accountsCache = cached;
+            accountsCacheAt = now;
+        }
+        return jsonResponseFor(session, cached, false);
+    }
+
+    private static JSONObject buildAccounts() throws Exception {
         JSONArray list = new JSONArray();
         java.util.Set<String> used =
                 CountryAccountsActivity.usedPhones();
@@ -191,15 +277,15 @@ public class VeloWebApi {
         out.put("ok", true);
         out.put("accounts", list);
         out.put("selected", UserConfig.selectedAccount);
-        return VeloWebPanel.jsonResponse(out);
+        return out;
     }
 
     // ------------------------------------------------------------------
-    // Generic allowlisted tool execution (same thread + locks as MCP)
+    // Generic allowlisted tool execution (parallel web pool, cached reads)
     // ------------------------------------------------------------------
 
     private static NanoHTTPD.Response toolResponse(
-            NanoHTTPD.IHTTPSession session, ExecutorService toolExecutor)
+            NanoHTTPD.IHTTPSession session, ExecutorService webExecutor)
             throws Exception {
         JSONObject body = readJsonBody(session, MAX_TOOL_BODY_BYTES);
         String name = body.optString("name", "");
@@ -211,13 +297,26 @@ public class VeloWebApi {
             JSONObject err = new JSONObject();
             err.put("ok", false);
             err.put("error", "tool not allowed in web UI: " + name);
-            return VeloWebPanel.jsonResponse(err);
+            return jsonResponseFor(session, err, false);
+        }
+        int account = parseInt(String.valueOf(args.opt("account")),
+                UserConfig.selectedAccount);
+        String cacheKey = null;
+        if (CACHEABLE_TOOLS.contains(name)) {
+            // The live-change version is part of the key: a Telegram
+            // event invalidates the entry by making a new key.
+            cacheKey = name + "|" + VeloWebEvents.version(account) + "|"
+                    + account + "|" + args;
+            JSONObject cached = cacheGet(cacheKey);
+            if (cached != null) {
+                return jsonResponseFor(session, cached, true);
+            }
         }
         final String toolName = name;
         final JSONObject toolArgs = args;
         Callable<JSONObject> task = () ->
                 VeloMcpTools.callDataTool(toolName, toolArgs);
-        Future<JSONObject> future = toolExecutor.submit(task);
+        Future<JSONObject> future = webExecutor.submit(task);
         JSONObject result;
         try {
             result = future.get(TOOL_TIMEOUT_SECONDS, TimeUnit.SECONDS);
@@ -228,7 +327,50 @@ public class VeloWebApi {
             result.put("error", "tool \"" + toolName + "\" failed: "
                     + e.getMessage());
         }
-        return VeloWebPanel.jsonResponse(result);
+        if (cacheKey != null) {
+            if (result.optBoolean("ok", false)) {
+                cachePut(cacheKey, result);
+            }
+        } else {
+            // A mutating call can change anything: drop cached reads.
+            cacheClear();
+        }
+        return jsonResponseFor(session, result, true);
+    }
+
+    private static JSONObject cacheGet(String key) {
+        synchronized (TOOL_CACHE_LOCK) {
+            ToolCacheEntry entry = TOOL_CACHE.get(key);
+            if (entry == null) {
+                return null;
+            }
+            if (System.currentTimeMillis() - entry.at > TOOL_CACHE_TTL_MS) {
+                TOOL_CACHE.remove(key);
+                return null;
+            }
+            return entry.value;
+        }
+    }
+
+    private static void cachePut(String key, JSONObject value) {
+        synchronized (TOOL_CACHE_LOCK) {
+            TOOL_CACHE.put(key, new ToolCacheEntry(
+                    System.currentTimeMillis(), value));
+            while (TOOL_CACHE.size() > TOOL_CACHE_MAX) {
+                java.util.Iterator<String> it = TOOL_CACHE.keySet().iterator();
+                if (!it.hasNext()) {
+                    break;
+                }
+                it.next();
+                it.remove();
+            }
+        }
+    }
+
+    private static void cacheClear() {
+        synchronized (TOOL_CACHE_LOCK) {
+            TOOL_CACHE.clear();
+        }
     }
 
     // ------------------------------------------------------------------
@@ -312,7 +454,7 @@ public class VeloWebApi {
             return errorResponse(NanoHTTPD.Response.Status.NOT_FOUND,
                     "avatar not downloaded yet");
         }
-        return fileResponse(file, sniffMime(file, "image/jpeg"), null);
+        return fileResponse(session, file, sniffMime(file, "image/jpeg"), null);
     }
 
     private static NanoHTTPD.Response mediaResponse(
@@ -397,7 +539,7 @@ public class VeloWebApi {
                         + fileName.replace("\\", "_").replace("\"", "_")
                         + "\""
                 : null;
-        return fileResponse(file, mime, disposition);
+        return fileResponse(session, file, mime, disposition);
     }
 
     /** Polls until the file exists (and reaches the expected size when
@@ -435,17 +577,157 @@ public class VeloWebApi {
         return file.isFile() && file.length() > 0 ? file : null;
     }
 
-    private static NanoHTTPD.Response fileResponse(File file, String mime,
-                                                    String disposition)
-            throws IOException {
-        NanoHTTPD.Response response = NanoHTTPD.newFixedLengthResponse(
-                NanoHTTPD.Response.Status.OK, mime,
-                new FileInputStream(file), file.length());
-        response.addHeader("Cache-Control", "private, max-age=300");
+    private static NanoHTTPD.Response fileResponse(
+            NanoHTTPD.IHTTPSession session, File file, String mime,
+            String disposition) throws IOException {
+        long length = file.length();
+        // velo29: stable validator + long cache, so the browser stops
+        // re-downloading avatars and already-downloaded media. The file
+        // is served straight from the phone's own copy (no Telegram
+        // re-download), and Range requests let video seek without
+        // fetching the whole file again.
+        String etag = "\"" + Long.toHexString(length) + "-"
+                + Long.toHexString(file.lastModified()) + "\"";
+        String cacheControl = disposition != null
+                ? "private, max-age=31536000, immutable"
+                : "private, max-age=86400";
+        String ifNoneMatch = session.getHeaders().get("if-none-match");
+        if (ifNoneMatch != null && ifNoneMatch.equals(etag)) {
+            NanoHTTPD.Response notModified = NanoHTTPD.newFixedLengthResponse(
+                    NanoHTTPD.Response.Status.NOT_MODIFIED, mime, "");
+            notModified.addHeader("ETag", etag);
+            notModified.addHeader("Cache-Control", cacheControl);
+            return notModified;
+        }
+        long start = 0;
+        long end = length - 1;
+        boolean partial = false;
+        String range = session.getHeaders().get("range");
+        if (range != null && range.startsWith("bytes=") && length > 0) {
+            String spec = range.substring(6).trim();
+            int dash = spec.indexOf('-');
+            if (dash >= 0) {
+                try {
+                    String from = spec.substring(0, dash).trim();
+                    String to = spec.substring(dash + 1).trim();
+                    if (from.isEmpty()) {
+                        // suffix range: last N bytes
+                        long suffix = Long.parseLong(to);
+                        start = Math.max(0, length - suffix);
+                    } else {
+                        start = Long.parseLong(from);
+                        if (!to.isEmpty()) {
+                            end = Math.min(length - 1, Long.parseLong(to));
+                        }
+                    }
+                    if (start <= end && start < length) {
+                        partial = true;
+                    }
+                } catch (NumberFormatException ignored) {
+                    start = 0;
+                    end = length - 1;
+                    partial = false;
+                }
+            }
+        }
+        FileInputStream in = new FileInputStream(file);
+        if (start > 0 && in.skip(start) != start) {
+            try {
+                in.close();
+            } catch (Throwable ignored) {
+            }
+            return NanoHTTPD.newFixedLengthResponse(
+                    NanoHTTPD.Response.Status.BAD_REQUEST,
+                    "text/plain", "range not satisfiable");
+        }
+        NanoHTTPD.Response response;
+        if (partial) {
+            response = NanoHTTPD.newFixedLengthResponse(
+                    NanoHTTPD.Response.Status.PARTIAL_CONTENT, mime, in,
+                    end - start + 1);
+            response.addHeader("Content-Range",
+                    "bytes " + start + "-" + end + "/" + length);
+        } else {
+            response = NanoHTTPD.newFixedLengthResponse(
+                    NanoHTTPD.Response.Status.OK, mime, in, length);
+        }
+        response.addHeader("ETag", etag);
+        response.addHeader("Cache-Control", cacheControl);
+        response.addHeader("Accept-Ranges", "bytes");
         if (disposition != null) {
             response.addHeader("Content-Disposition", disposition);
         }
         return response;
+    }
+
+    // ------------------------------------------------------------------
+    // Wire helpers: bundled assets, gzip, ETag, 304
+    // ------------------------------------------------------------------
+
+    private static byte[] readAsset(String name) throws IOException {
+        try (InputStream in = ApplicationLoader.applicationContext
+                .getAssets().open("velo_web/" + name);
+             ByteArrayOutputStream out = new ByteArrayOutputStream()) {
+            byte[] buffer = new byte[16 * 1024];
+            int n;
+            while ((n = in.read(buffer)) >= 0) {
+                out.write(buffer, 0, n);
+            }
+            return out.toByteArray();
+        }
+    }
+
+    private static NanoHTTPD.Response jsonResponseFor(
+            NanoHTTPD.IHTTPSession session, JSONObject body, boolean allowGzip)
+            throws Exception {
+        byte[] bytes = body.toString().getBytes(StandardCharsets.UTF_8);
+        String etag = "\"" + bytes.length + "-"
+                + Integer.toHexString(java.util.Arrays.hashCode(bytes)) + "\"";
+        return bytesResponse(session, bytes, "application/json; charset=utf-8",
+                etag, "no-cache", allowGzip);
+    }
+
+    private static NanoHTTPD.Response bytesResponse(
+            NanoHTTPD.IHTTPSession session, byte[] data, String mime,
+            String etag, String cacheControl, boolean allowGzip)
+            throws IOException {
+        String ifNoneMatch = session.getHeaders().get("if-none-match");
+        if (etag != null && ifNoneMatch != null && ifNoneMatch.equals(etag)) {
+            NanoHTTPD.Response notModified = NanoHTTPD.newFixedLengthResponse(
+                    NanoHTTPD.Response.Status.NOT_MODIFIED, mime, "");
+            notModified.addHeader("ETag", etag);
+            notModified.addHeader("Cache-Control", cacheControl);
+            return notModified;
+        }
+        boolean gzip = allowGzip && data.length > 512 && acceptsGzip(session);
+        byte[] body = gzip ? gzip(data) : data;
+        NanoHTTPD.Response response = NanoHTTPD.newFixedLengthResponse(
+                NanoHTTPD.Response.Status.OK, mime,
+                new ByteArrayInputStream(body), body.length);
+        if (etag != null) {
+            response.addHeader("ETag", etag);
+        }
+        response.addHeader("Cache-Control", cacheControl);
+        if (gzip) {
+            response.addHeader("Content-Encoding", "gzip");
+            response.addHeader("Vary", "Accept-Encoding");
+        }
+        return response;
+    }
+
+    private static boolean acceptsGzip(NanoHTTPD.IHTTPSession session) {
+        String accept = session.getHeaders().get("accept-encoding");
+        return accept != null
+                && accept.toLowerCase(java.util.Locale.US).contains("gzip");
+    }
+
+    private static byte[] gzip(byte[] data) throws IOException {
+        ByteArrayOutputStream out = new ByteArrayOutputStream(
+                Math.max(64, data.length / 3));
+        try (GZIPOutputStream gz = new GZIPOutputStream(out)) {
+            gz.write(data);
+        }
+        return out.toByteArray();
     }
 
     private static NanoHTTPD.Response errorResponse(

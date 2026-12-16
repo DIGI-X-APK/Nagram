@@ -60,6 +60,10 @@ public class VeloMcpServer extends NanoHTTPD {
     private static volatile long lastClientTime;
 
     private final ExecutorService toolExecutor;
+    // velo29: the web UI is a data-only client. Its tool calls run on
+    // this pool so a slow chat read never blocks another browser
+    // request (the old single tool thread serialized everything).
+    private final ExecutorService webExecutor;
 
     private VeloMcpServer() {
         super("0.0.0.0", VeloAiConfig.MCP_PORT);
@@ -67,6 +71,16 @@ public class VeloMcpServer extends NanoHTTPD {
             @Override
             public Thread newThread(Runnable r) {
                 Thread t = new Thread(r, "VeloMcpTool");
+                t.setDaemon(true);
+                return t;
+            }
+        });
+        webExecutor = Executors.newFixedThreadPool(6, new ThreadFactory() {
+            private int n;
+
+            @Override
+            public synchronized Thread newThread(Runnable r) {
+                Thread t = new Thread(r, "VeloWeb" + (++n));
                 t.setDaemon(true);
                 return t;
             }
@@ -144,6 +158,7 @@ public class VeloMcpServer extends NanoHTTPD {
     public void stop() {
         super.stop();
         toolExecutor.shutdownNow();
+        webExecutor.shutdownNow();
     }
 
     /** LAN IPv4 addresses of this phone, for the settings screen / docs. */
@@ -183,7 +198,7 @@ public class VeloMcpServer extends NanoHTTPD {
             // routes) live on this same server/port. The panel has no
             // login by the owner's explicit order (trusted LAN only);
             // /mcp below keeps its Bearer-token auth unchanged.
-            Response web = VeloWebPanel.handle(session, toolExecutor);
+            Response web = VeloWebPanel.handle(session, toolExecutor, webExecutor);
             if (web != null) {
                 return web;
             }

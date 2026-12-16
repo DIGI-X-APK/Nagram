@@ -26,6 +26,23 @@ let toastTimer = null;
 let loadingOlder = false;
 let loadingLive = false;
 
+/* velo29 client-side speed layer:
+ * - per account+folder chat cache and per chat message cache, so a
+ *   switch or re-open paints immediately and refreshes in background
+ * - render signatures: skip the innerHTML rebuild when nothing changed
+ * - request sequence numbers: late responses from an abandoned account
+ *   or chat are dropped instead of repainting the wrong view
+ */
+const chatsCache = new Map();   // key: acc|folder|unread -> array
+const msgsCache = new Map();    // key: acc|chat -> {list, oldestId, hasMore}
+const foldersCache = new Map(); // acc -> folders array
+let accountsSig = "";
+let chatsSig = "";
+let msgsSig = "";
+let openSeq = 0;
+let liveSeq = 0;
+let chatSeq = 0;
+
 const EMOJIS = ["😀","😁","😂","🤣","😊","😍","😘","😎","🤔","😴","😢","😭","😮","😡","🥰","👍","👎","❤️","🔥","🎉","👏","🙏","💪","👌","🤝","💯","⭐","❌","✅","⬆️","⬇️","↗️","↙️","💬","📷","🎥","🎵","⚡","🌟","🍀","☀️","🌙","💧","🔑","🎁","📌","✏️","🗑️"];
 const REACTIONS = ["❤️","👍","🔥","🎉","😂","😮","😢","👏"];
 
@@ -185,11 +202,31 @@ async function loadAccounts() {
 
 function renderAccounts() {
   const q = ($("accSearch").value || "").toLowerCase();
+  const sig = account + "|" + q + "|" + accounts.map(a =>
+    a.account + ":" + a.unread + ":" + a.mentions + ":" + a.used + ":" + a.name).join(",");
+  if (sig === accountsSig) return;
+  accountsSig = sig;
   const list = $("accList");
   list.innerHTML = "";
-  for (const a of accounts) {
+  const shown = accounts.filter(a => {
     const hay = (a.name + " " + a.phone + " " + a.username + " " + a.country).toLowerCase();
-    if (q && !hay.includes(q)) continue;
+    return !q || hay.includes(q);
+  });
+  // Grouped by category: Used Accounts first, then by country.
+  shown.sort((x, y) =>
+    (y.used ? 1 : 0) - (x.used ? 1 : 0) ||
+    String(x.country || "").localeCompare(String(y.country || "")) ||
+    String(x.name || "").localeCompare(String(y.name || "")));
+  let lastGroup = "";
+  for (const a of shown) {
+    const group = a.used ? "Used Accounts" : (a.country || "Other");
+    if (group !== lastGroup) {
+      lastGroup = group;
+      const head = document.createElement("div");
+      head.className = "acc-group";
+      head.textContent = (a.flag ? a.flag + " " : "") + group;
+      list.appendChild(head);
+    }
     const div = document.createElement("div");
     div.className = "acc-item" + (a.account === account ? " active" : "");
     let badges = "";
@@ -229,12 +266,17 @@ async function switchAccount(newAccount) {
 
 /* ================= folders & chat list ================= */
 async function loadFolders() {
-  folders = [];
+  const cached = foldersCache.get(account);
+  if (cached) {
+    folders = cached;
+    renderFolderTabs();
+  }
   try {
     const data = await tool("manage_folders", { action: "list" });
     folders = data.folders || [];
+    foldersCache.set(account, folders);
+    renderFolderTabs();
   } catch (e) { /* tabs fall back to All/Unread/Archived */ }
-  renderFolderTabs();
 }
 
 function renderFolderTabs() {
@@ -287,28 +329,35 @@ const KIND_LABELS = {
 };
 
 async function loadChats(reset) {
+  const key = account + "|" + (unreadOnly ? 1 : 0) + "|" + folderId;
+  const seq = ++chatSeq;
   if (reset) {
     chatOffset = 0;
-    chats = [];
     searching = false;
     $("chatSearch").value = "";
+    const cached = chatsCache.get(key);
+    chats = cached ? cached.slice() : [];
+    chatOffset = chats.length;
+    renderChats();
   }
   try {
     const data = await tool("list_chats", {
       folder_id: folderId, unread_only: unreadOnly,
       offset: chatOffset, limit: 50
     });
+    if (seq !== chatSeq) return;   // account/folder changed meanwhile
     const items = data.dialogs || [];
     if (reset) chats = items;
     else {
       const seen = new Set(chats.map(c => c.id));
       for (const it of items) if (!seen.has(it.id)) chats.push(it);
     }
-    chatOffset += items.length;
+    chatOffset = reset ? items.length : chatOffset + items.length;
     chatsHasMore = !!data.has_more;
+    chatsCache.set(key, chats.slice());
     renderChats();
   } catch (e) {
-    if (reset) toast("chats load failed: " + e.message);
+    if (reset && !chats.length) toast("chats load failed: " + e.message);
   }
 }
 
@@ -325,6 +374,12 @@ function chatPreview(c) {
 
 function renderChats() {
   const list = $("chatList");
+  const sig = account + "|" + (currentChat ? currentChat.id : 0) + "|" +
+    chats.map(c => c.id + ":" + c.unread + ":" + c.unread_mentions +
+      ":" + c.last_message_date + ":" + (c.preview_text || "") +
+      ":" + c.pinned + ":" + c.muted).join(",");
+  if (sig === chatsSig) return;
+  chatsSig = sig;
   const scrollTop = list.scrollTop;
   list.innerHTML = "";
   const now = Math.floor(Date.now() / 1000);
@@ -387,16 +442,19 @@ function mediaUrl(msg, download) {
 }
 
 async function openChat(item) {
+  const seq = ++openSeq;
   currentChat = Object.assign({}, item);
-  messages.clear();
+  const key = account + "|" + item.id;
+  const cached = msgsCache.get(key);
+  messages = new Map(cached ? cached.list.map(m => [m.id, m]) : []);
   replyTo = null;
   editingId = 0;
   updateReplyBar();
   updateEditBar();
   hidePicker();
   readMaxAtOpen = item.read_max_id || 0;
-  oldestId = 0;
-  hasMoreMsgs = false;
+  oldestId = cached ? cached.oldestId : 0;
+  hasMoreMsgs = cached ? cached.hasMore : false;
   $("chatEmpty").classList.add("hidden");
   $("chatMain").classList.remove("hidden");
   $("layout").classList.add("show-chat");
@@ -404,24 +462,30 @@ async function openChat(item) {
   renderHead(item.title, item.type, null);
   $("headAvatarWrap").innerHTML =
     '<div class="avatar-wrap">' + avatarHtml(account, item.id, item.title, true) + "</div>";
+  if (cached) {
+    renderMessages(true);   // instant paint, refresh below
+  }
   try {
     const data = await tool("read_messages", { chat: String(item.id), limit: 50 });
-    mergeMessages(data.messages || [], true);
+    if (seq !== openSeq) return;   // user already moved on
+    const list = data.messages || [];
+    messages = new Map(list.map(m => [m.id, m]));
     oldestId = data.oldest_id || 0;
     hasMoreMsgs = !!data.has_more;
+    msgsCache.set(key, { list, oldestId, hasMore: hasMoreMsgs });
     renderMessages(true);
     if (item.type === "bot" && messages.size === 0) renderBotStart();
   } catch (e) {
-    toast(e.message);
+    if (seq === openSeq) toast(e.message);
   }
-  // server-verified read marking (divider used the pre-mark snapshot)
-  try {
-    await tool("mark_read", { chat: String(item.id) });
+  if (seq !== openSeq) return;
+  // server-verified read marking, off the critical path
+  tool("mark_read", { chat: String(item.id) }).then(() => {
     const row = chats.find(c => c.id === item.id);
     if (row) { row.unread = 0; row.unread_mentions = 0; }
     if (currentChat) currentChat.unread = 0;
     renderChats();
-  } catch (e) { /* read marking is best-effort in the UI */ }
+  }).catch(() => { /* read marking is best-effort */ });
   refreshHeadInfo();
 }
 
@@ -604,6 +668,15 @@ function renderMessages(toBottom) {
   const wasNearBottom =
     box.scrollHeight - box.scrollTop - box.clientHeight < 160;
   const sorted = [...messages.values()].sort((a, b) => a.id - b.id);
+  const sig = (currentChat ? currentChat.id : 0) + "|" + readMaxAtOpen + "|" +
+    sorted.map(m => m.id + ":" + (m.edit_date || 0) + ":" +
+      (m.text || "").length + ":" +
+      (m.reactions || []).map(r => r.count).join("")).join(",");
+  if (sig === msgsSig && sorted.length) {
+    if (toBottom || wasNearBottom) box.scrollTop = box.scrollHeight;
+    return;
+  }
+  msgsSig = sig;
   let h = "";
   let lastDay = "";
   let unreadMarked = false;
@@ -749,24 +822,33 @@ function openReactionPicker(m) {
 }
 
 async function refreshOpenMessages() {
-  if (!currentChat || loadingLive) return;
+  if (!currentChat || loadingLive || document.hidden) return;
   loadingLive = true;
+  const seq = ++liveSeq;
+  const chatId = currentChat.id;
+  const key = account + "|" + chatId;
   try {
-    const data = await tool("read_messages", { chat: String(currentChat.id), limit: 50 });
-    const freshIds = new Set((data.messages || []).map(m => m.id));
+    const data = await tool("read_messages", { chat: String(chatId), limit: 50 });
+    if (seq !== liveSeq || !currentChat || currentChat.id !== chatId) return;
+    const fresh = data.messages || [];
+    const freshIds = new Set(fresh.map(m => m.id));
     // drop locally-known messages the server no longer returns in this
     // newest page only when they are newer than the page's oldest id
     const pageOldest = Math.min(...[...freshIds], Infinity);
     for (const id of [...messages.keys()]) {
       if (!freshIds.has(id) && id >= pageOldest) messages.delete(id);
     }
-    mergeMessages(data.messages || [], false);
+    mergeMessages(fresh, false);
     oldestId = Math.min(oldestId || Infinity, data.oldest_id || Infinity);
     if (oldestId === Infinity) oldestId = data.oldest_id || 0;
     hasMoreMsgs = !!data.has_more;
+    msgsCache.set(key, {
+      list: [...messages.values()].sort((a, b) => a.id - b.id),
+      oldestId, hasMore: hasMoreMsgs
+    });
     renderMessages(false);
   } catch (e) { /* live refresh is best-effort; next wake retries */ }
-  loadingLive = false;
+  if (seq === liveSeq) loadingLive = false;
 }
 
 /* ================= composer ================= */
@@ -1601,6 +1683,16 @@ $("editProfileBtn").addEventListener("click", async () => {
 });
 
 /* ================= live updates ================= */
+let liveTimer = null;
+function scheduleLiveRefresh() {
+  clearTimeout(liveTimer);
+  liveTimer = setTimeout(() => {
+    loadAccounts();
+    if (currentChat) refreshOpenMessages();
+    if (!searching && $("chatList").scrollTop < 300) loadChats(true);
+  }, 600);
+}
+
 async function changesLoop() {
   while (true) {
     try {
@@ -1618,12 +1710,7 @@ async function changesLoop() {
       } else {
         bar.classList.add("hidden");
       }
-      if (data.changed) {
-        loadAccounts();
-        if (currentChat) refreshOpenMessages();
-        const list = $("chatList");
-        if (list.scrollTop < 300 && !searching) loadChats(true);
-      }
+      if (data.changed) scheduleLiveRefresh();
     } catch (e) {
       await sleep(1500);
     }
@@ -1654,6 +1741,12 @@ document.addEventListener("keydown", ev => {
   await loadAccounts();
   await loadFolders();
   await loadChats(true);
-  setInterval(loadAccounts, 30000);
+  setInterval(loadAccounts, 60000);
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) {
+      loadAccounts();
+      if (currentChat) refreshOpenMessages();
+    }
+  });
   changesLoop();
 })();
