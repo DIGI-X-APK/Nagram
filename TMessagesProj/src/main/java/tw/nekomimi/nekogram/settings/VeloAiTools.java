@@ -4953,15 +4953,36 @@ public class VeloAiTools {
         } else {
             MessagesController.getInstance(account).unblockPeer(r.user.id);
         }
-        TLRPC.User user = MessagesController.getInstance(account)
-                .getUser(r.user.id);
-        boolean nowBlocked = user != null && user.blocked;
+        // Verify with the server-side full-user state (UserFull.blocked),
+        // the same field get_chat_info reports as blocked_by_me.
+        boolean nowBlocked = false;
+        boolean verifiedState = false;
+        try {
+            TLRPC.TL_users_getFullUser req =
+                    new TLRPC.TL_users_getFullUser();
+            req.id = MessagesController.getInstance(account)
+                    .getInputUser(r.user);
+            SyncResult result = sendSync(account, req, 20);
+            if (result.response instanceof TLRPC.TL_users_userFull) {
+                TLRPC.UserFull full = ((TLRPC.TL_users_userFull)
+                        result.response).full_user;
+                if (full != null) {
+                    nowBlocked = full.blocked;
+                    verifiedState = true;
+                }
+            }
+        } catch (Throwable ignored) {
+        }
         JSONObject data = new JSONObject();
         data.put("chat", r.title);
         data.put("chat_id", r.dialogId);
         data.put("blocked", block);
-        data.put("verified", nowBlocked == block);
         data.put("user_blocked", nowBlocked);
+        data.put("verified", verifiedState && nowBlocked == block);
+        if (!data.optBoolean("verified", false)) {
+            data.put("note", "block change dispatched; server full-user "
+                    + "state did not confirm it yet");
+        }
         return ok(data);
     }
 
