@@ -938,6 +938,34 @@ public class VeloAiTools {
                                 true, true);
                     }
                 }
+            } else {
+                // velo31: bots and users were never fetched from the
+                // network here, so bot chats whose peer was not on the
+                // phone's screen memory could not resolve their media.
+                TLRPC.TL_users_getUsers request =
+                        new TLRPC.TL_users_getUsers();
+                TLRPC.TL_inputUser input = new TLRPC.TL_inputUser();
+                input.user_id = dialogId;
+                input.access_hash = 0;
+                request.id.add(input);
+                SyncResult result = sendSync(account, request, 20);
+                if (result.error == null && result.response != null) {
+                    ArrayList<TLRPC.User> users = null;
+                    if (result.response instanceof org.telegram.tgnet.Vector) {
+                        users = new ArrayList<>();
+                        for (Object item
+                                : ((org.telegram.tgnet.Vector<?>) result.response).objects) {
+                            if (item instanceof TLRPC.User) {
+                                users.add((TLRPC.User) item);
+                            }
+                        }
+                    }
+                    if (users != null && !users.isEmpty()) {
+                        controller.putUsers(users, false);
+                        storage.putUsersAndChats(users,
+                                new ArrayList<TLRPC.Chat>(), true, true);
+                    }
+                }
             }
             return controller.getUserOrChat(dialogId);
         } catch (Throwable e) {
@@ -982,8 +1010,25 @@ public class VeloAiTools {
             TLRPC.TL_messages_getMessages request =
                     new TLRPC.TL_messages_getMessages();
             request.id.add(messageId);
-            return messageFromResult(account,
+            TLRPC.Message message = messageFromResult(account,
                     sendSync(account, request, 20), messageId);
+            if (message != null) {
+                return message;
+            }
+            // velo31: bots and private chats sometimes refuse getMessages
+            // without a peer context; reading the history at this exact id
+            // resolves the peer and returns the message with its media.
+            TLRPC.InputPeer peer = controller.getInputPeer(dialogId);
+            if (peer != null) {
+                TLRPC.TL_messages_getHistory history =
+                        new TLRPC.TL_messages_getHistory();
+                history.peer = peer;
+                history.offset_id = messageId + 1;
+                history.limit = 1;
+                return messageFromResult(account,
+                        sendSync(account, history, 20), messageId);
+            }
+            return null;
         } catch (Throwable e) {
             FileLog.e(e);
             return null;

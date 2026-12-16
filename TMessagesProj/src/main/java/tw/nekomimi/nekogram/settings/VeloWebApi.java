@@ -18,6 +18,7 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.RandomAccessFile;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -27,7 +28,6 @@ import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
-import java.util.zip.GZIPOutputStream;
 
 import fi.iki.elonen.NanoHTTPD;
 
@@ -44,7 +44,6 @@ import tw.nekomimi.nekogram.utils.CountryUtil;
  * web account is chosen per request via the account parameter.
  *
  * Routes:
- *   GET  /app /app.css /app.js        the Telegram web UI page
  *   GET  /api/tg/accounts             all accounts + unread totals
  *   GET  /api/tg/avatar?account=&id=  profile photo bytes (or 404)
  *   GET  /api/tg/media?account=&chat=&message_id=&download=1
@@ -54,23 +53,13 @@ import tw.nekomimi.nekogram.utils.CountryUtil;
 public class VeloWebApi {
 
     private static final int MAX_TOOL_BODY_BYTES = 64 * 1024 * 1024;
-    private static final long TOOL_TIMEOUT_SECONDS = 120;
+    private static final long TOOL_TIMEOUT_SECONDS = 45;
     /** velo29: read-only results are reused for this long. The cache key
      *  contains the account's live-change version, so any Telegram event
      *  (new/edit/delete/read/typing) produces a fresh key immediately;
      *  the TTL only bounds entries whose event never arrived. */
     private static final long TOOL_CACHE_TTL_MS = 15000;
     private static final int TOOL_CACHE_MAX = 200;
-
-    private static final String[] APP_FILES = {
-            "app.html", "app.css", "app.js"};
-    private static final String[] APP_MIMES = {
-            "text/html; charset=utf-8",
-            "text/css; charset=utf-8",
-            "text/javascript; charset=utf-8"};
-    private static final byte[][] APP_BYTES = new byte[3][];
-    private static final String[] APP_ETAGS = new String[3];
-    private static final Object APP_LOCK = new Object();
 
     /** Data-level tools the web UI may call. UI tools/screenshots and
      *  switch_account are deliberately absent. */
@@ -147,12 +136,6 @@ public class VeloWebApi {
             boolean get = NanoHTTPD.Method.GET.equals(session.getMethod());
             boolean post = NanoHTTPD.Method.POST.equals(session.getMethod());
             switch (uri) {
-                case "/app":
-                    return get ? appAsset(0, session) : null;
-                case "/app.css":
-                    return get ? appAsset(1, session) : null;
-                case "/app.js":
-                    return get ? appAsset(2, session) : null;
                 case "/api/tg/accounts":
                     return get ? accountsResponse(session) : null;
                 case "/api/tg/avatar":
@@ -180,31 +163,6 @@ public class VeloWebApi {
                         "text/plain", "error");
             }
         }
-    }
-
-    // ------------------------------------------------------------------
-    // Bundled app assets: read once, revalidate with ETag, gzip on the wire
-    // ------------------------------------------------------------------
-
-    private static NanoHTTPD.Response appAsset(int index,
-                                                NanoHTTPD.IHTTPSession session)
-            throws Exception {
-        byte[] bytes;
-        String etag;
-        synchronized (APP_LOCK) {
-            if (APP_BYTES[index] == null) {
-                APP_BYTES[index] = readAsset(APP_FILES[index]);
-                APP_ETAGS[index] = "\"" + APP_BYTES[index].length + "-"
-                        + Integer.toHexString(java.util.Arrays.hashCode(
-                                APP_BYTES[index])) + "\"";
-            }
-            bytes = APP_BYTES[index];
-            etag = APP_ETAGS[index];
-        }
-        // no-cache: revalidate every load (ETag makes it a 304), so an
-        // app update can never be hidden behind a year-long max-age.
-        return bytesResponse(session, bytes, APP_MIMES[index], etag,
-                "no-cache");
     }
 
     // ------------------------------------------------------------------
@@ -387,8 +345,8 @@ public class VeloWebApi {
         if (wait < 0) {
             wait = 0;
         }
-        if (wait > 20000) {
-            wait = 20000;
+        if (wait > 15000) {
+            wait = 15000;
         }
         long dialogId = parseLong(parms.get("dialog"), 0);
         long version = since < 0
@@ -476,6 +434,9 @@ public class VeloWebApi {
         return response;
     }
 
+    private static final java.util.concurrent.Semaphore MEDIA_SLOTS =
+            new java.util.concurrent.Semaphore(4);
+
     private static NanoHTTPD.Response mediaResponse(
             NanoHTTPD.IHTTPSession session) throws Exception {
         Map<String, String> parms = session.getParms();
@@ -489,22 +450,40 @@ public class VeloWebApi {
             return errorResponse(NanoHTTPD.Response.Status.BAD_REQUEST,
                     "account, chat and message_id are required");
         }
-        // velo30: local DB first, then the network. Messages opened through
-        // the web bridge are not always in the phone UI's write path, and
-        // that used to turn every such media request into a 404.
         TLRPC.Message message = VeloAiTools.loadMessageForWeb(
                 account, chatId, messageId);
         if (message == null || message.media == null) {
             return errorResponse(NanoHTTPD.Response.Status.NOT_FOUND,
                     "message is not visible to this account");
         }
+        TLRPC.MessageMedia media = message.media;
+        // A webpage preview carries its own photo/document; bots send most
+        // of their media that way. A media Telegram displays must never
+        // end in "unsupported media kind".
+        if (media instanceof TLRPC.TL_messageMediaWebPage
+                && media.webpage != null) {
+            if (media.webpage.photo != null) {
+                TLRPC.TL_messageMediaPhoto photoHolder =
+                        new TLRPC.TL_messageMediaPhoto();
+                photoHolder.photo = media.webpage.photo;
+                photoHolder.flags |= 1;
+                media = photoHolder;
+            } else if (media.webpage.document != null) {
+                TLRPC.TL_messageMediaDocument docHolder =
+                        new TLRPC.TL_messageMediaDocument();
+                docHolder.document = media.webpage.document;
+                docHolder.flags |= 1;
+                media = docHolder;
+            }
+        }
         FileLoader loader = FileLoader.getInstance(account);
         File file = null;
         long expected = 0;
         String fileName = "file_" + messageId;
         String mime = null;
-        long timeout = download || !thumb ? 60000 : 15000;
-        TLRPC.MessageMedia media = message.media;
+        ImageLocation imageLocation = null;
+        TLObject imageParent = null;
+        TLRPC.Document document = null;
         if (media instanceof TLRPC.TL_messageMediaPhoto
                 && media.photo != null) {
             TLRPC.PhotoSize best = FileLoader
@@ -517,17 +496,10 @@ public class VeloWebApi {
             expected = best.size;
             fileName = "photo_" + messageId + ".jpg";
             mime = "image/jpeg";
-            if (file == null || !file.isFile() || file.length() == 0) {
-                try {
-                    ImageLocation imageLocation =
-                            ImageLocation.getForPhoto(best, media.photo);
-                    loader.loadFile(imageLocation, media.photo, null, 0, 1);
-                } catch (Throwable ignored) {
-                }
-                file = waitForFile(file, expected, thumb ? 15000 : 30000);
-            }
+            imageLocation = ImageLocation.getForPhoto(best, media.photo);
+            imageParent = media.photo;
         } else if (media.document != null) {
-            TLRPC.Document document = media.document;
+            document = media.document;
             if (thumb) {
                 TLRPC.PhotoSize size = document.thumbs.isEmpty() ? null
                         : FileLoader.getClosestPhotoSizeWithSize(
@@ -540,15 +512,8 @@ public class VeloWebApi {
                 expected = size.size;
                 mime = "image/jpeg";
                 fileName = "thumb_" + messageId + ".jpg";
-                if (file == null || !file.isFile() || file.length() == 0) {
-                    try {
-                        ImageLocation imageLocation =
-                                ImageLocation.getForDocument(size, document);
-                        loader.loadFile(imageLocation, document, null, 0, 1);
-                    } catch (Throwable ignored) {
-                    }
-                    file = waitForFile(file, expected, 15000);
-                }
+                imageLocation = ImageLocation.getForDocument(size, document);
+                imageParent = document;
             } else {
                 file = loader.getPathToAttach(document, true);
                 expected = document.size;
@@ -562,21 +527,14 @@ public class VeloWebApi {
                         }
                     }
                 }
-                if (file == null || !file.isFile() || file.length() == 0) {
-                    try {
-                        loader.loadFile(document, null, 0, 1);
-                    } catch (Throwable ignored) {
-                    }
-                    file = waitForFile(file, expected, timeout);
-                }
             }
         } else {
             return errorResponse(NanoHTTPD.Response.Status.NOT_FOUND,
                     "unsupported media kind");
         }
-        if (file == null || !file.isFile() || file.length() == 0) {
-            return errorResponse(NanoHTTPD.Response.Status.ACCEPTED,
-                    "file is still downloading on the phone; retry in a moment");
+        if (file == null) {
+            return errorResponse(NanoHTTPD.Response.Status.NOT_FOUND,
+                    "no file path for this media");
         }
         if (mime == null || mime.isEmpty()) {
             mime = sniffMime(file, "application/octet-stream");
@@ -586,7 +544,178 @@ public class VeloWebApi {
                         + fileName.replace("\\", "_").replace("\"", "_")
                         + "\""
                 : null;
-        return fileResponse(session, file, mime, disposition);
+        boolean complete = file.isFile() && file.length() > 0
+                && (expected <= 0 || file.length() >= expected);
+        if (complete) {
+            // Already on the phone: served from that exact copy, with
+            // ETag + Range. No Telegram re-download, ever.
+            return fileResponse(session, file, mime, disposition);
+        }
+        // Not complete yet: ask the loader once (high priority: the user
+        // is looking at it) and stream the file while it grows, so the
+        // first byte is served immediately instead of after the whole
+        // download. Slow files never hold an API command thread: this
+        // runs on the HTTP connection's own thread and is capped by
+        // MEDIA_SLOTS.
+        if (!MEDIA_SLOTS.tryAcquire(3, TimeUnit.SECONDS)) {
+            NanoHTTPD.Response busy = NanoHTTPD.newFixedLengthResponse(
+                    NanoHTTPD.Response.Status.SERVICE_UNAVAILABLE,
+                    "text/plain", "media queue is busy; retry");
+            busy.addHeader("Retry-After", "3");
+            return busy;
+        }
+        boolean acquired = true;
+        try {
+            try {
+                if (document != null) {
+                    loader.loadFile(document, null,
+                            FileLoader.PRIORITY_HIGH, 0);
+                } else if (imageLocation != null) {
+                    loader.loadFile(imageLocation, imageParent, null,
+                            FileLoader.PRIORITY_HIGH, 0);
+                }
+            } catch (Throwable ignored) {
+            }
+            File ready = waitForFile(file, expected, 3000);
+            long total = expected > 0 ? expected
+                    : (ready != null ? ready.length() : file.length());
+            if (total <= 0) {
+                return errorResponse(NanoHTTPD.Response.Status.ACCEPTED,
+                        "file is still downloading on the phone; retry");
+            }
+            NanoHTTPD.Response streamed = growingResponse(
+                    session, file, total, mime, disposition);
+            acquired = false;
+            return streamed;
+        } finally {
+            if (acquired) {
+                MEDIA_SLOTS.release();
+            }
+        }
+    }
+
+    /**
+     * Serves a file that may still be growing: Content-Length is the final
+     * size, the body reads whatever is on disk and waits for more (up to a
+     * stall timeout) instead of returning the first byte only after the
+     * complete download. Range is honoured, so a video can seek and resume.
+     */
+    private static NanoHTTPD.Response growingResponse(
+            NanoHTTPD.IHTTPSession session, File file, long total,
+            String mime, String disposition) throws IOException {
+        long start = 0;
+        String range = session.getHeaders().get("range");
+        if (range != null && range.startsWith("bytes=")) {
+            String spec = range.substring(6).trim();
+            int dash = spec.indexOf('-');
+            if (dash > 0) {
+                try {
+                    start = Long.parseLong(spec.substring(0, dash).trim());
+                } catch (NumberFormatException ignored) {
+                    start = 0;
+                }
+            }
+        }
+        if (start < 0 || start >= total) {
+            start = 0;
+        }
+        final RandomAccessFile raf;
+        try {
+            raf = new RandomAccessFile(file, "r");
+            raf.seek(start);
+        } catch (IOException e) {
+            return errorResponse(NanoHTTPD.Response.Status.ACCEPTED,
+                    "file is not on disk yet; retry");
+        }
+        GrowingFileInputStream body = new GrowingFileInputStream(
+                raf, total, 30000);
+        NanoHTTPD.Response response;
+        if (start > 0) {
+            response = NanoHTTPD.newFixedLengthResponse(
+                    NanoHTTPD.Response.Status.PARTIAL_CONTENT, mime, body,
+                    total - start);
+            response.addHeader("Content-Range",
+                    "bytes " + start + "-" + (total - 1) + "/" + total);
+        } else {
+            response = NanoHTTPD.newFixedLengthResponse(
+                    NanoHTTPD.Response.Status.OK, mime, body, total);
+        }
+        response.addHeader("Accept-Ranges", "bytes");
+        response.addHeader("Cache-Control", "no-store");
+        // A growing body may end early on a stall; closing the connection
+        // makes that an honest truncation the client retries with Range.
+        response.addHeader("Connection", "close");
+        if (disposition != null) {
+            response.addHeader("Content-Disposition", disposition);
+        }
+        return response;
+    }
+
+    /** Reads a file that the loader is still writing; EOF only when the
+     *  expected size is reached or the file stopped growing for a while. */
+    private static class GrowingFileInputStream extends InputStream {
+        private final RandomAccessFile raf;
+        private final long total;
+        private final long stallTimeoutMs;
+        private long lastLen = -1;
+        private long lastGrowthAt = System.currentTimeMillis();
+        private boolean closed;
+
+        GrowingFileInputStream(RandomAccessFile raf, long total,
+                               long stallTimeoutMs) {
+            this.raf = raf;
+            this.total = total;
+            this.stallTimeoutMs = stallTimeoutMs;
+        }
+
+        @Override
+        public int read() throws IOException {
+            byte[] one = new byte[1];
+            int n = read(one, 0, 1);
+            return n <= 0 ? -1 : (one[0] & 0xFF);
+        }
+
+        @Override
+        public int read(byte[] buffer, int offset, int count)
+                throws IOException {
+            while (!closed) {
+                long pos = raf.getFilePointer();
+                long len = raf.length();
+                if (pos < len) {
+                    int want = (int) Math.min(count, len - pos);
+                    int n = raf.read(buffer, offset, want);
+                    if (n > 0) {
+                        lastLen = len;
+                        lastGrowthAt = System.currentTimeMillis();
+                        return n;
+                    }
+                }
+                if (pos >= total) {
+                    return -1;
+                }
+                if (len != lastLen) {
+                    lastLen = len;
+                    lastGrowthAt = System.currentTimeMillis();
+                } else if (System.currentTimeMillis() - lastGrowthAt
+                        > stallTimeoutMs) {
+                    return -1;
+                }
+                try {
+                    Thread.sleep(100);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    return -1;
+                }
+            }
+            return -1;
+        }
+
+        @Override
+        public void close() throws IOException {
+            closed = true;
+            raf.close();
+            MEDIA_SLOTS.release();
+        }
     }
 
     /** Polls until the file exists (and reaches the expected size when

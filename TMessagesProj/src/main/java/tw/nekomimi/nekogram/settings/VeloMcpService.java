@@ -5,7 +5,9 @@ import android.app.PendingIntent;
 import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
+import android.net.wifi.WifiManager;
 import android.os.IBinder;
+import android.os.PowerManager;
 
 import androidx.core.app.NotificationCompat;
 import androidx.core.app.NotificationManagerCompat;
@@ -31,6 +33,14 @@ import java.util.ArrayList;
 public class VeloMcpService extends Service {
 
     private static final int NOTIFICATION_ID = 7102;
+
+    // velo31: with the screen locked the CPU and Wi-Fi sleep and the server
+    // crawled. A partial wake lock keeps the CPU awake and a high-perf
+    // Wi-Fi lock keeps the radio responsive while the server is enabled;
+    // both are released the moment the server is stopped or the service
+    // dies, so the battery cost exists only while the user keeps it on.
+    private PowerManager.WakeLock wakeLock;
+    private WifiManager.WifiLock wifiLock;
 
     public static void start(Context context) {
         ContextCompat.startForegroundService(context,
@@ -73,6 +83,7 @@ public class VeloMcpService extends Service {
             // the error (settings shows it too) but nothing to serve.
             return START_STICKY;
         }
+        acquireLocks();
         return START_STICKY;
     }
 
@@ -93,8 +104,60 @@ public class VeloMcpService extends Service {
         stopSelf();
     }
 
+    @SuppressWarnings("deprecation")
+    private void acquireLocks() {
+        try {
+            if (wakeLock == null) {
+                PowerManager pm = (PowerManager) getSystemService(
+                        Context.POWER_SERVICE);
+                wakeLock = pm.newWakeLock(
+                        PowerManager.PARTIAL_WAKE_LOCK, "VeloGram:server");
+                wakeLock.setReferenceCounted(false);
+            }
+            if (!wakeLock.isHeld()) {
+                wakeLock.acquire();
+            }
+            if (wifiLock == null) {
+                WifiManager wm = (WifiManager) ApplicationLoader
+                        .applicationContext.getApplicationContext()
+                        .getSystemService(Context.WIFI_SERVICE);
+                if (wm != null) {
+                    wifiLock = wm.createWifiLock(
+                            WifiManager.WIFI_MODE_FULL_HIGH_PERF,
+                            "VeloGram:server");
+                    wifiLock.setReferenceCounted(false);
+                }
+            }
+            if (wifiLock != null && !wifiLock.isHeld()) {
+                wifiLock.acquire();
+            }
+        } catch (Throwable e) {
+            FileLog.e(e);
+        }
+    }
+
+    private void releaseLocks() {
+        try {
+            if (wakeLock != null && wakeLock.isHeld()) {
+                wakeLock.release();
+            }
+        } catch (Throwable e) {
+            FileLog.e(e);
+        }
+        try {
+            if (wifiLock != null && wifiLock.isHeld()) {
+                wifiLock.release();
+            }
+        } catch (Throwable e) {
+            FileLog.e(e);
+        }
+        wakeLock = null;
+        wifiLock = null;
+    }
+
     @Override
     public void onDestroy() {
+        releaseLocks();
         VeloMcpServer.stopServer();
         try {
             stopForeground(true);

@@ -122,8 +122,7 @@ public class VeloWebPanel {
             boolean get = NanoHTTPD.Method.GET.equals(session.getMethod());
             boolean post = NanoHTTPD.Method.POST.equals(session.getMethod());
             // velo28: Telegram web UI + its data API live here too.
-            if (uri.startsWith("/api/tg/") || uri.equals("/app")
-                    || uri.equals("/app.css") || uri.equals("/app.js")) {
+            if (uri.startsWith("/api/tg/")) {
                 return VeloWebApi.handle(session, toolExecutor, webExecutor);
             }
             switch (uri) {

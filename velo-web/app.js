@@ -78,6 +78,12 @@ async function tool(name, args) {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body)
   });
+  if (res.status === 502) {
+    const data = await res.json().catch(() => ({}));
+    showBanner(true, data.error || ("Phone unreachable: " + phoneUrl));
+  } else {
+    showBanner(false);
+  }
   const data = await res.json().catch(() => ({ ok: false, error: "bad response" }));
   if (data && data.ok === false) {
     throw new Error(shortErr(data.error || "failed"));
@@ -200,6 +206,7 @@ $("lightbox").addEventListener("click", ev => {
 async function loadAccounts() {
   try {
     const res = await fetch("/api/tg/accounts");
+    if (res.status === 502) showBanner(true);
     const data = await res.json();
     accounts = data.accounts || [];
     if (account < 0) {
@@ -1771,6 +1778,9 @@ async function changesLoop() {
       }
       if (data.changed) scheduleLiveRefresh();
     } catch (e) {
+      if (String(e).includes("502")) {
+        showBanner(true);
+      }
       await sleep(1500);
     }
   }
@@ -1796,7 +1806,75 @@ document.addEventListener("keydown", ev => {
   }
 });
 
+/* ================= phone connection ================= */
+let phoneUrl = "";
+async function initPhone() {
+  try {
+    const res = await fetch("/api/phone");
+    const data = await res.json();
+    if (data && data.url) {
+      phoneUrl = data.url;
+      $("connectModal").classList.add("hidden");
+      return true;
+    }
+  } catch (_) {}
+  $("phoneInput").value = "";
+  $("connectModal").classList.remove("hidden");
+  $("phoneInput").focus();
+  return false;
+}
+async function connectPhone() {
+  const url = ($("phoneInput").value || "").trim().replace(/\/+$/, "");
+  if (!url) return;
+  $("phoneConnect").disabled = true;
+  try {
+    const res = await fetch("/api/phone", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ url })
+    });
+    const data = await res.json();
+    if (!data.ok) throw new Error(data.error || "connect failed");
+    phoneUrl = data.url;
+    $("connectModal").classList.add("hidden");
+    showBanner(false);
+    await loadAccounts();
+    await loadFolders();
+    await loadChats(true);
+    changesLoop();
+  } catch (e) {
+    toast(e.message);
+  }
+  $("phoneConnect").disabled = false;
+}
+$("phoneConnect").addEventListener("click", connectPhone);
+$("phoneInput").addEventListener("keydown", ev => {
+  if (ev.key === "Enter") connectPhone();
+});
+function showBanner(show, text) {
+  const b = $("connBanner");
+  if (show) {
+    $("connBannerText").textContent = text || ("Phone unreachable: " + (phoneUrl || "?"));
+    b.classList.remove("hidden");
+  } else {
+    b.classList.add("hidden");
+  }
+}
+$("connRetry").addEventListener("click", async () => {
+  if (await initPhone()) {
+    showBanner(false);
+    loadAccounts();
+    loadChats(true);
+  }
+});
+$("connChange").addEventListener("click", () => {
+  $("connectModal").classList.remove("hidden");
+  $("phoneInput").value = phoneUrl;
+  $("phoneInput").focus();
+});
+
 (async function init() {
+  if (!(await initPhone())) return;
   await loadAccounts();
   await loadFolders();
   await loadChats(true);
