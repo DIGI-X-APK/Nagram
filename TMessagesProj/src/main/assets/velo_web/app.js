@@ -260,7 +260,8 @@ async function switchAccount(newAccount) {
   renderAccounts();
   const cur = accounts.find(a => a.account === account);
   $("curAccName").textContent = cur ? ((cur.flag ? cur.flag + " " : "") + cur.name) : "…";
-  await loadFolders();
+  // cached folder tabs paint immediately; the refresh runs in parallel
+  loadFolders();
   await loadChats(true);
 }
 
@@ -668,7 +669,7 @@ function renderMessages(toBottom) {
   const wasNearBottom =
     box.scrollHeight - box.scrollTop - box.clientHeight < 160;
   const sorted = [...messages.values()].sort((a, b) => a.id - b.id);
-  const sig = (currentChat ? currentChat.id : 0) + "|" + readMaxAtOpen + "|" +
+  const sig = (currentChat ? currentChat.id : 0) + "|" + account + "|" + readMaxAtOpen + "|" +
     sorted.map(m => m.id + ":" + (m.edit_date || 0) + ":" +
       (m.text || "").length + ":" +
       (m.reactions || []).map(r => r.count).join("")).join(",");
@@ -1685,6 +1686,7 @@ $("editProfileBtn").addEventListener("click", async () => {
 /* ================= live updates ================= */
 let liveTimer = null;
 function scheduleLiveRefresh() {
+  if (document.hidden) return;
   clearTimeout(liveTimer);
   liveTimer = setTimeout(() => {
     loadAccounts();
