@@ -42,6 +42,7 @@ let msgsSig = "";
 let openSeq = 0;
 let liveSeq = 0;
 let chatSeq = 0;
+let chatsLoading = false;
 
 function cacheChatsPut(key, value) {
   chatsCache.set(key, value);
@@ -351,6 +352,7 @@ async function loadChats(reset) {
   if (reset) {
     chatOffset = 0;
     searching = false;
+    chatsLoading = true;
     $("chatSearch").value = "";
     const cached = chatsCache.get(key);
     chats = cached ? cached.slice() : [];
@@ -363,6 +365,7 @@ async function loadChats(reset) {
       offset: requestOffset, limit: 50
     });
     if (seq !== chatSeq) return;   // account/folder changed meanwhile
+    chatsLoading = false;
     const items = data.dialogs || [];
     if (reset) chats = items;
     else {
@@ -374,6 +377,8 @@ async function loadChats(reset) {
     cacheChatsPut(key, chats.slice());
     renderChats();
   } catch (e) {
+    chatsLoading = false;
+    renderChats();
     if (reset && !chats.length) toast("chats load failed: " + e.message);
   }
 }
@@ -392,11 +397,17 @@ function chatPreview(c) {
 function renderChats() {
   const list = $("chatList");
   const sig = account + "|" + (currentChat ? currentChat.id : 0) + "|" +
+    (chatsLoading ? 1 : 0) + "|" +
     chats.map(c => c.id + ":" + c.unread + ":" + c.unread_mentions +
       ":" + c.last_message_date + ":" + (c.preview_text || "") +
       ":" + c.pinned + ":" + c.muted).join(",");
   if (sig === chatsSig) return;
   chatsSig = sig;
+  if (!chats.length) {
+    list.innerHTML = '<div class="chat-loading">' +
+      (chatsLoading ? "Loading chats…" : "No chats") + "</div>";
+    return;
+  }
   const scrollTop = list.scrollTop;
   list.innerHTML = "";
   const now = Math.floor(Date.now() / 1000);
