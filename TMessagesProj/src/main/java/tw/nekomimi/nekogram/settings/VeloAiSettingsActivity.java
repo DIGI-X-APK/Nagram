@@ -166,7 +166,9 @@ public class VeloAiSettingsActivity extends UniversalFragment {
     private static String mcpStatusText() {
         if (VeloMcpServer.isRunning()) {
             ArrayList<String> ips = VeloMcpServer.getLocalIpAddresses();
-            return ips.isEmpty() ? "running" : "running · " + ips.get(0);
+            return ips.isEmpty() ? "running"
+                    : "running · http://" + ips.get(0) + ":"
+                            + VeloAiConfig.MCP_PORT + "/mcp";
         }
         if (VeloAiConfig.isMcpEnabled()) {
             String error = VeloMcpServer.getLastError();
@@ -180,14 +182,15 @@ public class VeloAiSettingsActivity extends UniversalFragment {
         sb.append("Full MCP control (all tools + UI) for your laptop agent at ");
         ArrayList<String> ips = VeloMcpServer.getLocalIpAddresses();
         if (ips.isEmpty()) {
-            sb.append("http://<phone-ip>:").append(VeloAiConfig.MCP_PORT);
+            sb.append("http://<phone-ip>:").append(VeloAiConfig.MCP_PORT)
+                    .append("/mcp");
         } else {
             for (int i = 0; i < ips.size(); i++) {
                 if (i > 0) {
                     sb.append(" or ");
                 }
                 sb.append("http://").append(ips.get(i)).append(":")
-                        .append(VeloAiConfig.MCP_PORT);
+                        .append(VeloAiConfig.MCP_PORT).append("/mcp");
             }
         }
         sb.append(". Off by default; every request needs the token above. "

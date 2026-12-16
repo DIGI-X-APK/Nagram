@@ -29,9 +29,12 @@ import fi.iki.elonen.NanoHTTPD;
 /**
  * MCP Streamable HTTP server for VeloGram (velo26).
  *
- * Transport: JSON-RPC 2.0 over HTTP POST on 0.0.0.0:9010, implemented on
- * the NanoHTTPD copy the app already depends on (2.3.1 — no new
- * dependency, no APK size change). Methods: initialize,
+ * Transport: JSON-RPC 2.0 over HTTP POST on 0.0.0.0:9010/mcp, implemented
+ * on the NanoHTTPD copy the app already depends on (2.3.1 — no new
+ * dependency, no APK size change). Legacy MCP revision only (initialize
+ * handshake, up to 2025-11-25): unknown methods such as server/discover
+ * get an immediate JSON-RPC method-not-found, notifications get HTTP 202
+ * with no body, GET on /mcp gets 405. Methods: initialize,
  * notifications/initialized, ping, tools/list, tools/call. Tool calls run
  * on a single dedicated worker thread (Telegram/UI tools must be
  * serialized) with a hard timeout; the HTTP threads never touch Telegram
@@ -153,6 +156,19 @@ public class VeloMcpServer extends NanoHTTPD {
     @Override
     public Response serve(IHTTPSession session) {
         try {
+            // GET on the MCP endpoint: immediate 405 (this server offers
+            // no GET SSE stream), before auth — it reveals nothing and
+            // legacy clients probe it during connection setup.
+            if (Method.GET.equals(session.getMethod())) {
+                return jsonResponse(Response.Status.METHOD_NOT_ALLOWED,
+                        rpcError(null, -32600,
+                                "GET is not supported on this MCP endpoint; "
+                                        + "use POST with JSON-RPC 2.0"),
+                        null);
+            }
+            // NOTE: the MCP-Protocol-Version header (sent by legacy
+            // clients after initialize) is accepted and ignored — never a
+            // reason to reject a request.
             Map<String, String> headers = session.getHeaders();
             String auth = headers.get("authorization");
             String expected = "Bearer " + VeloAiConfig.getMcpToken();
@@ -319,12 +335,16 @@ public class VeloMcpServer extends NanoHTTPD {
     }
 
     private static String negotiateProtocol(String clientVersion) {
-        if ("2025-03-26".equals(clientVersion)
+        // Legacy MCP revisions only, up to 2025-11-25. An unknown newer
+        // revision (e.g. a 2026-07-28 probe) is answered with the newest
+        // legacy revision instead of being echoed or rejected.
+        if ("2025-11-25".equals(clientVersion)
                 || "2025-06-18".equals(clientVersion)
+                || "2025-03-26".equals(clientVersion)
                 || "2024-11-05".equals(clientVersion)) {
             return clientVersion;
         }
-        return "2025-03-26";
+        return "2025-11-25";
     }
 
     private static String appVersion() {

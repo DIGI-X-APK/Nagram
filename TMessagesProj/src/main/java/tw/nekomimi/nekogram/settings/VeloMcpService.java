@@ -125,7 +125,7 @@ public class VeloMcpService extends Service {
                     .append(VeloAiConfig.MCP_PORT);
             if (!ips.isEmpty()) {
                 sb.append(" · ").append(ips.get(0)).append(":")
-                        .append(VeloAiConfig.MCP_PORT);
+                        .append(VeloAiConfig.MCP_PORT).append("/mcp");
             }
             builder.setContentText(sb.toString());
         }
