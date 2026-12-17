@@ -104,6 +104,8 @@ public class VeloPhoneApi {
                 return post ? pin(request) : null;
             case "/api/tg/vote":
                 return post ? vote(request) : null;
+            case "/api/tg/report":
+                return post ? report(request) : null;
             case "/api/tg/join":
                 return post ? join(request) : null;
             case "/api/tg/leave":
@@ -741,6 +743,11 @@ public class VeloPhoneApi {
                     reaction.put("custom_emoji_id",
                             ((TLRPC.TL_reactionCustomEmoji) count.reaction)
                                     .document_id);
+                } else if (count.reaction
+                        instanceof TLRPC.TL_reactionPaid) {
+                    // velo38: paid (stars) reactions were dropped.
+                    reaction.put("reaction", "");
+                    reaction.put("type", "paid");
                 } else {
                     continue;
                 }
@@ -2193,6 +2200,484 @@ public class VeloPhoneApi {
         out.put("message_id", messageId);
         out.put("options_count", options.size());
         return ok(out);
+    }
+
+
+    /**
+     * POST /api/tg/report {account, chat, message_id?, reason?,
+     * option_path?, explanation?, confirm:true}
+     *
+     * ONE report for ONE explicit target (a message, or the whole
+     * peer when message_id is omitted). There is deliberately no
+     * bulk/mass mode and no account loop. This drives the modern
+     * messages.report option-bytes flow exactly as the app's own
+     * ReportBottomSheet does: start with option=new byte[0], pick
+     * the server-provided option matching the requested reason (or
+     * the option_path entries, level by level), and submit the
+     * free-text explanation at the AddComment stage when Telegram
+     * offers one. Only reportResultReported counts as success.
+     * Intermediate stages submit nothing, so when Telegram needs a
+     * sub-option choice or a required explanation the error says so
+     * (reported=false, with the exact option texts) and the same
+     * call can be retried safely. Telegram errors are verbatim.
+     */
+    private static VeloHttp.Response report(VeloHttp.Request request)
+            throws Exception {
+        JSONObject body = request.jsonBody();
+        int account = accountOf(body);
+        if (!validAccount(account)) {
+            return reportFail("invalid_arguments",
+                    "account is missing or not logged in");
+        }
+        // velo38 audit: bulk-shaped fields are refused outright, at
+        // this layer too. One call = one report, by construction.
+        for (String bulk : new String[]{"message_ids", "chat_ids",
+                "links", "accounts"}) {
+            if (body.has(bulk) && !body.isNull(bulk)) {
+                return reportFail("invalid_arguments",
+                        "report refused: \"" + bulk + "\" is a bulk "
+                                + "field; report takes ONE explicit "
+                                + "target (chat + optional message_id) "
+                                + "per call. There is no bulk/mass "
+                                + "reporting.");
+            }
+        }
+        if (!body.optBoolean("confirm", false)) {
+            return reportFail("safety_refused",
+                    "report refused: confirm=true is required. One "
+                            + "explicit target per call only; there "
+                            + "is no bulk reporting.");
+        }
+        long chatId = normalizeDialogId(account, body.optLong("chat", 0));
+        Object messageIdArg = body.opt("message_id");
+        if (messageIdArg != null
+                && !(messageIdArg instanceof Number)) {
+            return reportFail("invalid_arguments",
+                    "report: message_id must be a positive integer, "
+                            + "got \"" + messageIdArg + "\"");
+        }
+        int messageId = body.optInt("message_id", 0);
+        if (messageId < 0) {
+            return reportFail("invalid_arguments",
+                    "report: message_id must not be negative (got "
+                            + messageId + "); omit it to report the "
+                            + "whole chat");
+        }
+        if (chatId == 0) {
+            return reportFail("invalid_arguments",
+                    "report: chat is required (one explicit target)");
+        }
+        // velo38 audit: self / Saved Messages / Velo-AI are refused
+        // here as well as in the MCP layer (defense in depth: this
+        // endpoint must be safe on its own).
+        if (chatId == UserConfig.getInstance(account)
+                .getClientUserId()) {
+            return reportFail("invalid_arguments",
+                    "report refused: the target is your own account "
+                            + "/ Saved Messages");
+        }
+        if (chatId == 4242424242L) {
+            return reportFail("safety_refused",
+                    "report refused: the Velo-AI chat itself is not "
+                            + "a valid report target");
+        }
+        String reason = normalizeReportReason(body.optString("reason", ""));
+        JSONArray pathArg = body.optJSONArray("option_path");
+        ArrayList<String> optionPath = new ArrayList<>();
+        if (pathArg != null) {
+            for (int i = 0; i < pathArg.length(); i++) {
+                Object rawEntry = pathArg.opt(i);
+                String entry = rawEntry instanceof String
+                        ? ((String) rawEntry).trim() : "";
+                if (entry.isEmpty()) {
+                    return reportFail("invalid_arguments",
+                            "report: option_path[" + i + "] is "
+                                    + "empty; every entry must be an "
+                                    + "exact Telegram option text");
+                }
+                optionPath.add(entry);
+            }
+        }
+        if (reason.isEmpty() && optionPath.isEmpty()) {
+            return reportFail("invalid_arguments",
+                    "reason is required (spam|fake|violence|"
+                            + "child_abuse|pornography|copyright|"
+                            + "illegal_drugs|personal_details|"
+                            + "geo_irrelevant|other), or option_path "
+                            + "with the exact server option texts");
+        }
+        if (!reason.isEmpty() && reportReasonKeywords(reason) == null) {
+            return reportFail("invalid_arguments",
+                    "unknown report reason \""
+                            + body.optString("reason", "")
+                            + "\" (spam|fake|violence|child_abuse|"
+                            + "pornography|copyright|illegal_drugs|"
+                            + "personal_details|geo_irrelevant|other)");
+        }
+        String explanation = body.optString("explanation", "").trim();
+        if (explanation.length() > 1024) {
+            return reportFail("invalid_arguments",
+                    "report: explanation is " + explanation.length()
+                            + " chars; the cap is 1024. Shorten it "
+                            + "and retry (nothing was submitted)");
+        }
+        TLRPC.InputPeer peer = inputPeer(account, chatId);
+        if (peer == null || peer instanceof TLRPC.TL_inputPeerEmpty) {
+            return reportFail("not_found",
+                    "report: chat " + chatId + " is not visible to "
+                            + "this account (could not be resolved)");
+        }
+        byte[] option = new byte[0];
+        String comment = "";
+        JSONArray chosen = new JSONArray();
+        boolean explanationSent = false;
+        for (int step = 0; step < 6; step++) {
+            TLRPC.TL_messages_report req = new TLRPC.TL_messages_report();
+            req.peer = peer;
+            if (messageId > 0) {
+                req.id.add(messageId);
+            }
+            req.option = option;
+            req.message = comment;
+            // velo38 audit: 10 s per step (max 6 steps = 60 s) so
+            // the whole flow fits the 120 s MCP report timeout.
+            Sync result = sendSync(account, req, 10);
+            if (result.error != null) {
+                String errText = result.error;
+                if (errText.startsWith("timeout")
+                        || errText.startsWith("interrupted")) {
+                    // The request may have reached Telegram and the
+                    // report may already be filed: say so honestly
+                    // instead of claiming reported=false.
+                    JSONObject err = reportError("timeout",
+                            "report timed out waiting for Telegram ("
+                                    + errText + "); the report may "
+                                    + "already have been filed. Do "
+                                    + "not blindly retry: a second "
+                                    + "call could file a duplicate "
+                                    + "report.", chosen);
+                    err.put("reported", "unknown");
+                    return VeloHttp.Response.json(
+                            VeloHttp.Status.BAD_REQUEST, err);
+                }
+                JSONObject err = reportError("telegram_error",
+                        result.error, chosen);
+                if ("MESSAGE_ID_REQUIRED".equals(result.error)
+                        && messageId == 0) {
+                    err.put("hint", "Telegram requires a message for "
+                            + "this peer: retry with message_id or a "
+                            + "post link");
+                }
+                err.put("reported", false);
+                return VeloHttp.Response.json(
+                        VeloHttp.Status.BAD_REQUEST, err);
+            }
+            if (result.response
+                    instanceof TLRPC.TL_reportResultReported) {
+                JSONObject out = new JSONObject();
+                out.put("reported", true);
+                out.put("account", account);
+                out.put("chat_id", chatId);
+                out.put("message_id", messageId);
+                if (!reason.isEmpty()) {
+                    out.put("reason", reason);
+                }
+                out.put("option_path_chosen", chosen);
+                out.put("explanation_sent", explanationSent);
+                if (!explanation.isEmpty() && !explanationSent) {
+                    out.put("note", "Telegram accepted the report "
+                            + "without offering a comment stage, so "
+                            + "the explanation could not be attached");
+                }
+                out.put("server_result", "reportResultReported");
+                return ok(out);
+            }
+            if (result.response
+                    instanceof TLRPC.TL_reportResultAddComment) {
+                TLRPC.TL_reportResultAddComment add =
+                        (TLRPC.TL_reportResultAddComment) result.response;
+                if (!add.optional && explanation.trim().isEmpty()) {
+                    JSONObject err = reportError(
+                            "explanation_required",
+                            "Telegram requires a written explanation "
+                                    + "for this report; nothing was "
+                                    + "submitted yet. Retry the same "
+                                    + "call with explanation=\"...\"",
+                            chosen);
+                    err.put("reported", false);
+                    return VeloHttp.Response.json(
+                            VeloHttp.Status.BAD_REQUEST, err);
+                }
+                option = add.option == null ? new byte[0] : add.option;
+                comment = explanation;
+                explanationSent = !explanation.isEmpty();
+                continue;
+            }
+            if (result.response
+                    instanceof TLRPC.TL_reportResultChooseOption) {
+                TLRPC.TL_reportResultChooseOption choose =
+                        (TLRPC.TL_reportResultChooseOption)
+                                result.response;
+                String wanted = chosen.length() < optionPath.size()
+                        ? optionPath.get(chosen.length()) : null;
+                TLRPC.TL_messageReportOption picked = null;
+                if (wanted != null) {
+                    picked = matchReportOptionText(choose.options,
+                            wanted);
+                } else if (!reason.isEmpty()
+                        && chosen.length() == 0) {
+                    // velo38 audit: the reason is auto-matched ONLY
+                    // at the first ChooseOption level. Deeper levels
+                    // are sub-choices the reason does not name, so
+                    // they require an explicit option_path instead
+                    // of a keyword guess.
+                    picked = matchReportReasonOption(choose.options,
+                            reason);
+                }
+                if (picked == null) {
+                    JSONObject err = reportError(
+                            "report_option_choice_required",
+                            (wanted != null
+                                    ? "option_path entry \"" + wanted
+                                            + "\" did not match any "
+                                            + "option Telegram offered"
+                                    : chosen.length() > 0
+                                            ? "Telegram asks for a "
+                                                    + "sub-option; the "
+                                                    + "reason is only "
+                                                    + "auto-matched at "
+                                                    + "the first level, "
+                                                    + "so this level "
+                                                    + "needs an "
+                                                    + "explicit choice"
+                                            : "could not match reason "
+                                                    + "\"" + reason
+                                                    + "\" to an option "
+                                                    + "Telegram offered")
+                                    + "; nothing was submitted yet. "
+                                    + "Retry with option_path = "
+                                    + "option_path_chosen plus one "
+                                    + "exact text from options",
+                            chosen);
+                    err.put("reported", false);
+                    err.put("title",
+                            choose.title == null ? "" : choose.title);
+                    JSONArray options = new JSONArray();
+                    if (choose.options != null) {
+                        for (TLRPC.TL_messageReportOption opt
+                                : choose.options) {
+                            if (opt != null && opt.text != null) {
+                                options.put(opt.text);
+                            }
+                        }
+                    }
+                    err.put("options", options);
+                    return VeloHttp.Response.json(
+                            VeloHttp.Status.BAD_REQUEST, err);
+                }
+                chosen.put(picked.text == null ? "" : picked.text);
+                option = picked.option == null
+                        ? new byte[0] : picked.option;
+                comment = "";
+                continue;
+            }
+            JSONObject err = reportError("telegram_error",
+                    "unexpected report response: "
+                            + (result.response == null ? "null"
+                                    : result.response.getClass()
+                                            .getSimpleName()),
+                    chosen);
+            return VeloHttp.Response.json(
+                    VeloHttp.Status.BAD_REQUEST, err);
+        }
+        JSONObject err = reportError("telegram_error",
+                "report flow did not finish within 6 steps; "
+                        + "nothing was confirmed reported", chosen);
+        return VeloHttp.Response.json(VeloHttp.Status.BAD_REQUEST, err);
+    }
+
+    /**
+     * velo38 audit: every report failure goes through here (or
+     * {@link #reportFail}) so the shape is always
+     * {ok:false, error, code, reported:false, option_path_chosen}
+     * when nothing was submitted. The timeout path overrides
+     * reported to "unknown" (the report may have been filed).
+     */
+    private static JSONObject reportError(String code, String message,
+                                          JSONArray chosen)
+            throws Exception {
+        JSONObject err = new JSONObject();
+        err.put("ok", false);
+        err.put("error", message == null ? "failed" : message);
+        err.put("code", code);
+        err.put("reported", false);
+        err.put("option_path_chosen",
+                chosen == null ? new JSONArray() : chosen);
+        return err;
+    }
+
+    /** reportError as an HTTP response, for pre-flow failures. */
+    private static VeloHttp.Response reportFail(String code,
+                                                String message)
+            throws Exception {
+        return VeloHttp.Response.json(VeloHttp.Status.BAD_REQUEST,
+                reportError(code, message, new JSONArray()));
+    }
+
+    /** Canonical reason name, or "" when none was given. */
+    private static String normalizeReportReason(String raw) {
+        if (raw == null) {
+            return "";
+        }
+        String key = raw.trim().toLowerCase(Locale.US)
+                .replaceAll("[^a-z]", "");
+        switch (key) {
+            case "":
+                return "";
+            case "spam":
+                return "spam";
+            case "fake":
+            case "fakeaccount":
+            case "scam":
+                return "fake";
+            case "violence":
+            case "violent":
+                return "violence";
+            case "childabuse":
+            case "child":
+                return "child_abuse";
+            case "pornography":
+            case "porn":
+            case "adult":
+            case "adultcontent":
+                return "pornography";
+            case "copyright":
+                return "copyright";
+            case "illegaldrugs":
+            case "drugs":
+                return "illegal_drugs";
+            case "personaldetails":
+            case "personal":
+                return "personal_details";
+            case "geoirrelevant":
+            case "geo":
+                return "geo_irrelevant";
+            case "other":
+                return "other";
+            default:
+                return key;
+        }
+    }
+
+    /**
+     * Option-text keywords per reason (English first, then Persian
+     * and Russian, since Telegram localizes the option texts).
+     * Null for an unknown reason.
+     */
+    private static String[] reportReasonKeywords(String reason) {
+        switch (reason) {
+            case "spam":
+                return new String[]{"spam", "اسپم", "هرزنامه", "спам"};
+            case "fake":
+                return new String[]{"fake", "جعلی", "تقلبی", "фейк",
+                        "scam", "کلاهبرداری"};
+            case "violence":
+                return new String[]{"violence", "violent", "خشونت",
+                        "насили"};
+            case "child_abuse":
+                return new String[]{"child abuse", "child",
+                        "سوءاستفاده از کودک", "کودک", "детск"};
+            case "pornography":
+                return new String[]{"pornography", "porn",
+                        "adult content", "مستهجن", "پورن",
+                        "محتوای بزرگسال", "порнограф"};
+            case "copyright":
+                return new String[]{"copyright", "کپی‌رایت",
+                        "کپی رایت", "حق نشر", "авторск"};
+            case "illegal_drugs":
+                return new String[]{"illegal drugs", "drugs",
+                        "مواد مخدر", "مخدر", "наркотик"};
+            case "personal_details":
+                return new String[]{"personal details", "personal",
+                        "اطلاعات شخصی", "حریم خصوصی",
+                        "личные данные"};
+            case "geo_irrelevant":
+                return new String[]{"geo", "location",
+                        "موقعیت جغرافیایی", "гео"};
+            case "other":
+                return new String[]{"other", "سایر", "دیگر",
+                        "другое", "прочее"};
+            default:
+                return null;
+        }
+    }
+
+    /** Exact (case-insensitive) match, else unique substring match. */
+    private static TLRPC.TL_messageReportOption matchReportOptionText(
+            ArrayList<TLRPC.TL_messageReportOption> options,
+            String wanted) {
+        if (options == null || wanted == null) {
+            return null;
+        }
+        String needle = wanted.trim().toLowerCase(Locale.US);
+        TLRPC.TL_messageReportOption substring = null;
+        int substringCount = 0;
+        for (TLRPC.TL_messageReportOption opt : options) {
+            if (opt == null || opt.text == null) {
+                continue;
+            }
+            String text = opt.text.trim().toLowerCase(Locale.US);
+            if (text.equals(needle)) {
+                return opt;
+            }
+            if (text.contains(needle) || needle.contains(text)) {
+                substring = opt;
+                substringCount++;
+            }
+        }
+        return substringCount == 1 ? substring : null;
+    }
+
+    /**
+     * Best keyword match for a reason; null when nothing matches or
+     * two options tie (the caller then asks for an explicit
+     * option_path instead of guessing).
+     */
+    private static TLRPC.TL_messageReportOption matchReportReasonOption(
+            ArrayList<TLRPC.TL_messageReportOption> options,
+            String reason) {
+        String[] keywords = reportReasonKeywords(reason);
+        if (options == null || keywords == null) {
+            return null;
+        }
+        TLRPC.TL_messageReportOption best = null;
+        int bestScore = 0;
+        boolean tie = false;
+        for (TLRPC.TL_messageReportOption opt : options) {
+            if (opt == null || opt.text == null) {
+                continue;
+            }
+            String text = opt.text.trim().toLowerCase(Locale.US);
+            int score = 0;
+            for (int i = 0; i < keywords.length; i++) {
+                String keyword = keywords[i].toLowerCase(Locale.US);
+                int base = text.equals(keyword) ? 100
+                        : text.startsWith(keyword) ? 60
+                        : text.contains(keyword) ? 30 : 0;
+                if (base > 0) {
+                    score = Math.max(score, base + keyword.length()
+                            + (keywords.length - i));
+                }
+            }
+            if (score > bestScore) {
+                best = opt;
+                bestScore = score;
+                tie = false;
+            } else if (score > 0 && score == bestScore) {
+                tie = true;
+            }
+        }
+        return tie ? null : best;
     }
 
     private static VeloHttp.Response join(VeloHttp.Request request)

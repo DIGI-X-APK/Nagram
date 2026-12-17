@@ -335,7 +335,18 @@ public class VeloMcpServer {
                             + "+id, basic group -chat_id, channel/"
                             + "supergroup -channel_id. Sends always need "
                             + "an explicit chat target; destructive tools "
-                            + "need confirm=true; there are no logout/"
+                            + "need confirm=true; report files ONE "
+                            + "Telegram report for one explicit post "
+                            + "link or chat+message (reason + optional "
+                            + "explanation, confirm=true; no bulk "
+                            + "reporting; a timeout means reported="
+                            + "unknown, do not blindly retry); "
+                            + "before react, call "
+                            + "get_allowed_reactions for that chat "
+                            + "(react validates against it; paid "
+                            + "stars reactions need "
+                            + "allow_paid_stars=true consent); "
+                            + "there are no logout/"
                             + "delete-account tools. Media and screenshots "
                             + "return only to you, never to a chat. Watch "
                             + "for new messages with wait_changes (seq "
@@ -390,20 +401,51 @@ public class VeloMcpServer {
                                 TimeUnit.SECONDS);
                     } catch (TimeoutException e) {
                         future.cancel(true);
-                        toolResult = toolErrorResult("tool \"" + toolName
-                                + "\" timed out after " + timeoutSeconds
-                                + " seconds. The action may still complete "
-                                + "on the phone: verify with a read tool "
-                                + "before retrying a send, to avoid "
-                                + "duplicates.", "timeout");
+                        if ("report".equals(toolName)) {
+                            // velo38 audit: the report may already
+                            // have been filed; never claim false.
+                            toolResult = toolErrorResult("tool \"report"
+                                    + "\" timed out after "
+                                    + timeoutSeconds + " seconds; "
+                                    + "the report may already have "
+                                    + "been filed. Do not blindly "
+                                    + "retry: a second call could "
+                                    + "file a duplicate report.",
+                                    "timeout", "unknown");
+                        } else {
+                            toolResult = toolErrorResult("tool \""
+                                    + toolName + "\" timed out after "
+                                    + timeoutSeconds + " seconds. "
+                                    + "The action may still complete "
+                                    + "on the phone: verify with a "
+                                    + "read tool before retrying a "
+                                    + "send, to avoid duplicates.",
+                                    "timeout");
+                        }
                     } catch (ExecutionException e) {
                         Throwable cause = e.getCause() == null ? e : e.getCause();
-                        toolResult = toolErrorResult("tool \"" + toolName
-                                + "\" failed: " + cause.getMessage());
+                        toolResult = "report".equals(toolName)
+                                ? toolErrorResult("tool \"report\" "
+                                        + "failed: "
+                                        + cause.getMessage()
+                                        + " (the report may already "
+                                        + "have been filed; do not "
+                                        + "blindly retry)",
+                                        "telegram_error", "unknown")
+                                : toolErrorResult("tool \"" + toolName
+                                        + "\" failed: "
+                                        + cause.getMessage());
                     } catch (InterruptedException e) {
                         Thread.currentThread().interrupt();
-                        toolResult = toolErrorResult("tool \"" + toolName
-                                + "\" interrupted");
+                        toolResult = "report".equals(toolName)
+                                ? toolErrorResult("tool \"report\" "
+                                        + "interrupted; the report "
+                                        + "may already have been "
+                                        + "filed. Do not blindly "
+                                        + "retry.", "timeout",
+                                        "unknown")
+                                : toolErrorResult("tool \"" + toolName
+                                        + "\" interrupted");
                     }
                     return jsonResponse(VeloHttp.Status.OK,
                             rpcResult(id, toolResult), sessionId);
@@ -495,11 +537,20 @@ public class VeloMcpServer {
 
     private static JSONObject toolErrorResult(String message, String code)
             throws Exception {
+        return toolErrorResult(message, code, null);
+    }
+
+    private static JSONObject toolErrorResult(String message, String code,
+                                              Object reported)
+            throws Exception {
         JSONObject text = new JSONObject();
         text.put("ok", false);
         text.put("error", message);
         text.put("code", code == null || code.isEmpty()
                 ? "telegram_error" : code);
+        if (reported != null) {
+            text.put("reported", reported);
+        }
         JSONObject block = new JSONObject();
         block.put("type", "text");
         block.put("text", text.toString());

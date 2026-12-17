@@ -78,6 +78,7 @@ public class VeloWebApi {
         ALLOWED_TOOLS.add("leave_chat");
         ALLOWED_TOOLS.add("mark_read");
         ALLOWED_TOOLS.add("react");
+        ALLOWED_TOOLS.add("get_allowed_reactions");
         ALLOWED_TOOLS.add("press_button");
         ALLOWED_TOOLS.add("forward_messages");
         ALLOWED_TOOLS.add("send_photo");
@@ -297,7 +298,14 @@ public class VeloWebApi {
         Future<JSONObject> future = webExecutor.submit(task);
         JSONObject result;
         try {
-            result = future.get(TOOL_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+            // velo38: react/get_allowed_reactions do several
+            // bounded server round-trips (fetch + restriction +
+            // send + verify); give them the MCP budget.
+            long timeoutSeconds = "react".equals(toolName)
+                    || "get_allowed_reactions".equals(toolName)
+                    ? VeloMcpTools.timeoutSeconds(toolName, toolArgs)
+                    : TOOL_TIMEOUT_SECONDS;
+            result = future.get(timeoutSeconds, TimeUnit.SECONDS);
         } catch (Exception e) {
             future.cancel(true);
             result = new JSONObject();

@@ -32,6 +32,7 @@ import org.telegram.tgnet.TLObject;
 import org.telegram.tgnet.TLRPC;
 import org.telegram.tgnet.tl.TL_account;
 import org.telegram.tgnet.tl.TL_keyboard;
+import org.telegram.tgnet.tl.TL_stars;
 import org.telegram.tgnet.tl.TL_update;
 import org.telegram.ui.ChatActivity;
 import org.telegram.ui.LaunchActivity;
@@ -267,11 +268,22 @@ public class VeloAiTools {
                         prop("sender", "string", "optional, with direct=true: sender to reply to (channel managers only)"),
                         prop("allow_paid_stars", "boolean", "true only with the user's explicit consent to pay stars")),
                     arr("media_id")));
-            tools.put(function("react_to_message", "Add or remove an emoji reaction on a message (channel posts too). Empty emoji removes your reaction.",
+            tools.put(function("get_allowed_reactions", "Read-only: which reactions are actually allowed in a chat (mode all|some|none, allowed_reactions with premium/inactive flags, custom_emoji_allowed, paid_reactions_available). Call BEFORE react_to_message. With message_id also returns current_reactions (paid included), chosen_by_me and can_react. direct=true for a channel's direct messages.",
+                    obj(prop("chat", "string", CHAT_ARG),
+                        prop("message_id", "integer", "optional: also report this message's current reactions and can_react"),
+                        prop("direct", "boolean", "true for a channel's direct messages (monoforum)")),
+                    arr("chat")));
+            tools.put(function("react_to_message", "React to a message (channel posts too), validated against get_allowed_reactions before sending (not-allowed fails with reaction_not_allowed, nothing sent). Exactly one of emoji / custom_emoji_id / paid_stars_count. action add (default; merges with your existing reactions), remove (only that one), clear (default when emoji=\"\"). Paid stars need allow_paid_stars=true consent. Verified by re-fetching the message.",
                     obj(prop("chat", "string", CHAT_ARG),
                         prop("message_id", "integer", "message id (required)"),
-                        prop("emoji", "string", "reaction emoji like \"❤️\" (required; empty string removes)")),
-                    arr("message_id", "emoji")));
+                        prop("emoji", "string", "reaction emoji like \"❤️\"; empty string clears your reactions"),
+                        prop("custom_emoji_id", "string", "custom emoji document id as a string"),
+                        prop("action", "string", "add|remove|clear"),
+                        prop("direct", "boolean", "true for a channel's direct messages (monoforum)"),
+                        prop("big", "boolean", "true for the big reaction animation (add only)"),
+                        prop("paid_stars_count", "integer", "stars to spend on a paid reaction (requires allow_paid_stars=true)"),
+                        prop("allow_paid_stars", "boolean", "true only with the user's explicit consent to spend stars")),
+                    arr("message_id")));
             tools.put(function("press_button", "Press an inline button of a bot message. Returns the bot's answer/alert and what changed (edited message / new messages). URL and web-app buttons are NOT opened: result has pressed=false and the url.",
                     obj(prop("chat", "string", CHAT_ARG),
                         prop("message_id", "integer", "message id with the buttons (required)"),
@@ -490,6 +502,8 @@ public class VeloAiTools {
                     return sendStickerOrGif(args, currentAccount, true);
                 case "send_gif":
                     return sendStickerOrGif(args, currentAccount, false);
+                case "get_allowed_reactions":
+                    return getAllowedReactions(args, currentAccount);
                 case "react_to_message":
                     return reactToMessage(args, currentAccount);
                 case "press_button":
@@ -2336,10 +2350,16 @@ public class VeloAiTools {
             for (TLRPC.ReactionCount rc : m.reactions.results) {
                 JSONObject ro = new JSONObject();
                 if (rc.reaction instanceof TLRPC.TL_reactionEmoji) {
+                    ro.put("type", "emoji");
                     ro.put("emoji", ((TLRPC.TL_reactionEmoji) rc.reaction).emoticon);
                 } else if (rc.reaction instanceof TLRPC.TL_reactionCustomEmoji) {
-                    ro.put("custom_emoji_id",
-                            ((TLRPC.TL_reactionCustomEmoji) rc.reaction).document_id);
+                    ro.put("type", "custom_emoji");
+                    // String: document ids exceed JSON precision.
+                    ro.put("custom_emoji_id", String.valueOf(
+                            ((TLRPC.TL_reactionCustomEmoji) rc.reaction).document_id));
+                } else if (rc.reaction instanceof TLRPC.TL_reactionPaid) {
+                    // velo38: paid (stars) reactions were dropped.
+                    ro.put("type", "paid");
                 } else {
                     continue;
                 }
@@ -5390,40 +5410,970 @@ public class VeloAiTools {
     // Tools: reactions / buttons / join
     // ------------------------------------------------------------------
 
-    private static String reactToMessage(JSONObject args, int account) throws Exception {
-        Resolved r = resolveChatOrCurrent(account, args.optString("chat", ""));
+    // ------------------------------------------------------------------
+    // velo38 reactions: allowed set first, then a validated react.
+    //
+    // The old react was blind emoji-only: it sent whatever emoji it
+    // was given (channel restrictions, custom emoji and paid stars
+    // were invisible) and claimed verified=true on any Updates
+    // response. Now get_allowed_reactions computes the chat's real
+    // restriction (global available reactions x ChatFull
+    // available_reactions), react validates against that set BEFORE
+    // sending, merges with the user's existing chosen reactions,
+    // and verifies by re-fetching the message.
+    // ------------------------------------------------------------------
+
+    /** Computed allowed-reaction set for one resolved chat. */
+    private static class AllowedReactions {
+        Resolved r;
+        /** all | some | none */
+        String mode = "all";
+        /** server | cache | default_private */
+        String source = "server";
+        JSONArray allowed = new JSONArray();
+        /** Arbitrary custom emoji allowed (not just listed ids). */
+        boolean customAllowed;
+        boolean paidAvailable;
+        int reactionsLimit;
+        String globalError;
+        final ArrayList<TLRPC.TL_availableReaction> global =
+                new ArrayList<>();
+        final HashMap<String, TLRPC.TL_availableReaction> globalByEmoji =
+                new HashMap<>();
+        /** Canonical allowed emoji (mode all: enabled global only). */
+        final HashSet<String> allowedEmoji = new HashSet<>();
+        /** Custom ids explicitly listed (mode some). */
+        final HashSet<Long> allowedCustomIds = new HashSet<>();
+
+        JSONObject summaryJson(int account) throws Exception {
+            JSONObject data = new JSONObject();
+            data.put("account", account);
+            data.put("chat_id", r.dialogId);
+            data.put("chat", r.title);
+            data.put("chat_type", r.type);
+            data.put("direct", r.direct);
+            data.put("mode", mode);
+            data.put("source", source);
+            data.put("allowed_reactions", allowed);
+            data.put("custom_emoji_allowed", customAllowed);
+            if (customAllowed) {
+                data.put("custom_requires_premium", true);
+                data.put("custom_note", "arbitrary custom emoji "
+                        + "reactions require Telegram Premium; "
+                        + "custom ids listed in allowed_reactions "
+                        + "(mode=some) do not");
+            } else if (!allowedCustomIds.isEmpty()) {
+                data.put("custom_note", "only the custom_emoji_id "
+                        + "values listed in allowed_reactions are "
+                        + "allowed in this chat");
+            }
+            data.put("paid_reactions_available", paidAvailable);
+            data.put("max_user_reactions", MessagesController
+                    .getInstance(account).getMaxUserReactionsCount());
+            data.put("reactions_limit", reactionsLimit);
+            if (globalError != null) {
+                data.put("global_reactions_error", globalError);
+            }
+            return data;
+        }
+    }
+
+    private static String errorWithExtras(String message, String code,
+                                          JSONObject extras) {
+        try {
+            JSONObject data = extras == null ? new JSONObject() : extras;
+            data.put("ok", false);
+            data.put("error", message == null ? "failed" : message);
+            data.put("code", code);
+            return data.toString();
+        } catch (Exception e) {
+            return error(message, code);
+        }
+    }
+
+    /** Resolves chat + direct target; Velo-AI is never a target. */
+    private static Resolved resolveReactionChat(int account,
+                                                JSONObject args)
+            throws Exception {
+        Resolved base = resolveChatOrCurrent(account,
+                args.optString("chat", ""));
+        Resolved r = resolveDirectTarget(account, base, args);
         if (r.isVeloAi()) {
-            return error("cannot react in the Velo-AI chat itself (it is local only)");
+            throw new Exception("reactions in the Velo-AI chat "
+                    + "itself are not possible (it is local only)");
         }
-        int messageId = args.optInt("message_id", 0);
-        if (messageId == 0) {
-            return error("message_id is missing");
+        if (r.inputPeer == null) {
+            r.inputPeer = MessagesController.getInstance(account)
+                    .getInputPeer(r.dialogId);
         }
-        String navNote = maybeOpenVisibly(account, r);
-        String emoji = args.optString("emoji", "").trim();
-        TLRPC.TL_messages_sendReaction req = new TLRPC.TL_messages_sendReaction();
-        req.peer = r.inputPeer;
-        req.msg_id = messageId;
-        req.add_to_recent = true;
-        if (!emoji.isEmpty()) {
-            TLRPC.TL_reactionEmoji reaction = new TLRPC.TL_reactionEmoji();
-            reaction.emoticon = emoji;
-            req.reaction.add(reaction);
-            req.flags |= 1; // reaction vector present; without it = clear my reactions
+        if (r.inputPeer == null) {
+            throw new Exception("could not resolve peer for "
+                    + r.title);
+        }
+        return r;
+    }
+
+    /**
+     * Global available reactions (messages.getAvailableReactions,
+     * hash=0 = full list). Enabled means !inactive; premium/title
+     * are kept for the output. Failure is recorded, not guessed:
+     * modes that need the global list (all / private) then error,
+     * while some/none can still answer from the chat restriction.
+     */
+    private static void fetchGlobalReactions(int account,
+                                             AllowedReactions out) {
+        TLRPC.TL_messages_getAvailableReactions req =
+                new TLRPC.TL_messages_getAvailableReactions();
+        req.hash = 0;
+        SyncResult result = sendSync(account, req, 25);
+        if (result.error != null) {
+            out.globalError = result.error.text;
+            return;
+        }
+        if (!(result.response
+                instanceof TLRPC.TL_messages_availableReactions)) {
+            out.globalError = "unexpected available-reactions "
+                    + "response: " + (result.response == null
+                    ? "null" : result.response.getClass()
+                    .getSimpleName());
+            return;
+        }
+        TLRPC.TL_messages_availableReactions available =
+                (TLRPC.TL_messages_availableReactions) result.response;
+        if (available.reactions != null) {
+            for (TLRPC.TL_availableReaction reaction
+                    : available.reactions) {
+                if (reaction == null || reaction.reaction == null) {
+                    continue;
+                }
+                out.global.add(reaction);
+                out.globalByEmoji.put(reaction.reaction, reaction);
+            }
+        }
+        if (out.global.isEmpty()) {
+            out.globalError = "Telegram returned an empty "
+                    + "available-reactions list";
+        }
+    }
+
+    private static JSONObject emojiReactionEntry(String emoji,
+            TLRPC.TL_availableReaction globalEntry) throws Exception {
+        JSONObject entry = new JSONObject();
+        entry.put("type", "emoji");
+        entry.put("emoji", emoji);
+        entry.put("title", globalEntry == null
+                || globalEntry.title == null ? "" : globalEntry.title);
+        entry.put("premium",
+                globalEntry != null && globalEntry.premium);
+        // Not in the global list at all = inactive/removed.
+        entry.put("inactive",
+                globalEntry == null || globalEntry.inactive);
+        entry.put("enabled",
+                globalEntry != null && !globalEntry.inactive);
+        return entry;
+    }
+
+    private static JSONObject customReactionEntry(long documentId)
+            throws Exception {
+        JSONObject entry = new JSONObject();
+        entry.put("type", "custom_emoji");
+        // String: document ids exceed JSON number precision.
+        entry.put("custom_emoji_id", String.valueOf(documentId));
+        return entry;
+    }
+
+    /** Enabled global emoji as the allowed list (mode all/private). */
+    private static void fillAllowedFromGlobal(AllowedReactions out)
+            throws Exception {
+        for (TLRPC.TL_availableReaction reaction : out.global) {
+            if (reaction.inactive) {
+                continue;
+            }
+            out.allowed.put(emojiReactionEntry(reaction.reaction,
+                    reaction));
+            out.allowedEmoji.add(reaction.reaction);
+        }
+    }
+
+    /**
+     * The chat's real allowed set. Group/channel/monoforum: fresh
+     * ChatFull from the server (putChatFull); on error the cached
+     * ChatFull (source=cache); neither = error, never a guessed
+     * "all" for a channel. User/bot/saved: mode all,
+     * source default_private. Matrix: none -> [] (+paid when
+     * paid_reactions_available); some -> the listed reactions
+     * verbatim (inactive flagged); all in a broadcast channel ->
+     * enabled global only, custom only when allow_custom; all
+     * elsewhere -> enabled global + arbitrary custom emoji.
+     */
+    private static AllowedReactions computeAllowedReactions(
+            int account, Resolved r) throws Exception {
+        AllowedReactions out = new AllowedReactions();
+        out.r = r;
+        fetchGlobalReactions(account, out);
+        if (r.chat == null) {
+            // Private / bot / Saved Messages: no chat restriction.
+            out.mode = "all";
+            out.source = "default_private";
+            out.customAllowed = true;
+            out.paidAvailable = false;
+            if (out.global.isEmpty()) {
+                throw new Exception("could not load the global "
+                        + "available reactions: " + out.globalError);
+            }
+            fillAllowedFromGlobal(out);
+            return out;
+        }
+        TLRPC.Chat chat = r.chat;
+        MessagesController controller =
+                MessagesController.getInstance(account);
+        TLRPC.ChatFull full = null;
+        String freshError = null;
+        TLObject req;
+        if (ChatObject.isChannel(chat)) {
+            TLRPC.TL_channels_getFullChannel get =
+                    new TLRPC.TL_channels_getFullChannel();
+            get.channel = MessagesController.getInputChannel(chat);
+            req = get;
+        } else {
+            TLRPC.TL_messages_getFullChat get =
+                    new TLRPC.TL_messages_getFullChat();
+            get.chat_id = chat.id;
+            req = get;
+        }
+        SyncResult result = sendSync(account, req, 25);
+        if (result.response instanceof TLRPC.TL_messages_chatFull) {
+            TLRPC.TL_messages_chatFull chatFull =
+                    (TLRPC.TL_messages_chatFull) result.response;
+            controller.putUsers(chatFull.users, false);
+            controller.putChats(chatFull.chats, false);
+            if (chatFull.full_chat != null
+                    && chatFull.full_chat.available_reactions
+                            != null) {
+                full = chatFull.full_chat;
+                controller.putChatFull(full);
+                out.source = "server";
+                TLRPC.Chat fresh = controller.getChat(chat.id);
+                if (fresh != null) {
+                    r.chat = fresh;
+                    chat = fresh;
+                }
+            } else {
+                freshError = "server returned no reaction "
+                        + "restriction for this chat";
+            }
+        } else {
+            freshError = result.error != null ? result.error.text
+                    : "unexpected full-chat response";
+        }
+        if (full == null) {
+            TLRPC.ChatFull cached = controller.getChatFull(chat.id);
+            if (cached != null
+                    && cached.available_reactions != null) {
+                full = cached;
+                out.source = "cache";
+            } else {
+                throw new Exception("could not load the reaction "
+                        + "restriction of " + r.title + " ("
+                        + freshError + ") and no cached restriction "
+                        + "exists; refusing to guess which "
+                        + "reactions are allowed");
+            }
+        }
+        out.paidAvailable = full.paid_reactions_available;
+        out.reactionsLimit = full.reactions_limit;
+        boolean broadcastChannel = chat.broadcast && !chat.megagroup
+                && !chat.monoforum;
+        if (full.available_reactions
+                instanceof TLRPC.TL_chatReactionsNone) {
+            out.mode = "none";
+            out.customAllowed = false;
+        } else if (full.available_reactions
+                instanceof TLRPC.TL_chatReactionsSome) {
+            out.mode = "some";
+            out.customAllowed = false;
+            TLRPC.TL_chatReactionsSome some =
+                    (TLRPC.TL_chatReactionsSome)
+                            full.available_reactions;
+            if (some.reactions != null) {
+                for (TLRPC.Reaction reaction : some.reactions) {
+                    if (reaction instanceof TLRPC.TL_reactionEmoji) {
+                        String emoji = ((TLRPC.TL_reactionEmoji)
+                                reaction).emoticon;
+                        if (emoji == null) {
+                            continue;
+                        }
+                        out.allowed.put(emojiReactionEntry(emoji,
+                                out.globalByEmoji.get(emoji)));
+                        out.allowedEmoji.add(emoji);
+                    } else if (reaction
+                            instanceof TLRPC.TL_reactionCustomEmoji) {
+                        long id = ((TLRPC.TL_reactionCustomEmoji)
+                                reaction).document_id;
+                        out.allowed.put(customReactionEntry(id));
+                        out.allowedCustomIds.add(id);
+                    } else if (reaction
+                            instanceof TLRPC.TL_reactionPaid) {
+                        JSONObject entry = new JSONObject();
+                        entry.put("type", "paid");
+                        out.allowed.put(entry);
+                        out.paidAvailable = true;
+                    }
+                }
+            }
+        } else if (full.available_reactions
+                instanceof TLRPC.TL_chatReactionsAll) {
+            out.mode = "all";
+            TLRPC.TL_chatReactionsAll all =
+                    (TLRPC.TL_chatReactionsAll)
+                            full.available_reactions;
+            out.customAllowed = !broadcastChannel || all.allow_custom;
+            if (out.global.isEmpty()) {
+                throw new Exception("could not load the global "
+                        + "available reactions: " + out.globalError);
+            }
+            fillAllowedFromGlobal(out);
+        } else {
+            throw new Exception("unknown reaction restriction type "
+                    + "for " + r.title + ": "
+                    + full.available_reactions.getClass()
+                            .getSimpleName());
+        }
+        return out;
+    }
+
+    /** One fetched message, or the server error that stopped it. */
+    private static class FetchedMessage {
+        TLRPC.Message message;
+        String error;
+    }
+
+    /**
+     * Fetches one message of this chat from the server and checks
+     * it really belongs to the chat (non-channel message ids are
+     * account-global, so an id from another chat must not match).
+     */
+    private static FetchedMessage fetchOneMessage(int account,
+                                                  Resolved r,
+                                                  int messageId) {
+        FetchedMessage out = new FetchedMessage();
+        TLObject req;
+        if (r.isChannel()) {
+            TLRPC.TL_channels_getMessages get =
+                    new TLRPC.TL_channels_getMessages();
+            get.channel = MessagesController.getInputChannel(r.chat);
+            get.id.add(messageId);
+            req = get;
+        } else {
+            TLRPC.TL_messages_getMessages get =
+                    new TLRPC.TL_messages_getMessages();
+            get.id.add(messageId);
+            req = get;
         }
         SyncResult result = sendSync(account, req, 25);
         if (result.error != null) {
-            return error("could not react: " + result.error.text);
+            out.error = result.error.text;
+            return out;
+        }
+        if (!(result.response instanceof TLRPC.messages_Messages)) {
+            out.error = "unexpected get-messages response";
+            return out;
+        }
+        TLRPC.messages_Messages messages =
+                (TLRPC.messages_Messages) result.response;
+        MessagesController controller =
+                MessagesController.getInstance(account);
+        controller.putUsers(messages.users, false);
+        controller.putChats(messages.chats, false);
+        if (messages.messages != null) {
+            for (TLRPC.Message message : messages.messages) {
+                if (message == null || message.id != messageId
+                        || message instanceof TLRPC.TL_messageEmpty) {
+                    continue;
+                }
+                if (message.peer_id != null
+                        && DialogObject.getPeerDialogId(
+                                message.peer_id) != r.dialogId) {
+                    continue;
+                }
+                out.message = message;
+                return out;
+            }
+        }
+        return out;
+    }
+
+    /** Identity JSON for one reaction (emoji/custom/paid). */
+    private static JSONObject reactionIdentityJson(
+            TLRPC.Reaction reaction) throws Exception {
+        JSONObject entry = new JSONObject();
+        if (reaction instanceof TLRPC.TL_reactionEmoji) {
+            entry.put("type", "emoji");
+            entry.put("emoji",
+                    ((TLRPC.TL_reactionEmoji) reaction).emoticon);
+        } else if (reaction instanceof TLRPC.TL_reactionCustomEmoji) {
+            entry.put("type", "custom_emoji");
+            entry.put("custom_emoji_id", String.valueOf(
+                    ((TLRPC.TL_reactionCustomEmoji) reaction)
+                            .document_id));
+        } else if (reaction instanceof TLRPC.TL_reactionPaid) {
+            entry.put("type", "paid");
+        } else {
+            entry.put("type", "unknown");
+        }
+        return entry;
+    }
+
+    /** Current reactions of a message, paid included. */
+    private static JSONArray currentReactionsJson(
+            TLRPC.Message message) throws Exception {
+        JSONArray out = new JSONArray();
+        if (message == null || message.reactions == null
+                || message.reactions.results == null) {
+            return out;
+        }
+        for (TLRPC.ReactionCount rc : message.reactions.results) {
+            if (rc == null || rc.reaction == null) {
+                continue;
+            }
+            JSONObject entry = reactionIdentityJson(rc.reaction);
+            entry.put("count", rc.count);
+            entry.put("chosen_by_me", rc.chosen);
+            if (rc.chosen) {
+                entry.put("chosen_order", rc.chosen_order);
+            }
+            out.put(entry);
+        }
+        return out;
+    }
+
+    /** My chosen reactions, earliest chosen_order first. */
+    private static ArrayList<TLRPC.ReactionCount> chosenReactions(
+            TLRPC.Message message) {
+        ArrayList<TLRPC.ReactionCount> chosen = new ArrayList<>();
+        if (message != null && message.reactions != null
+                && message.reactions.results != null) {
+            for (TLRPC.ReactionCount rc
+                    : message.reactions.results) {
+                if (rc != null && rc.chosen && rc.reaction != null) {
+                    chosen.add(rc);
+                }
+            }
+        }
+        java.util.Collections.sort(chosen, (a, b) ->
+                Integer.compare(a.chosen_order, b.chosen_order));
+        return chosen;
+    }
+
+    private static JSONArray chosenByMeJson(TLRPC.Message message)
+            throws Exception {
+        JSONArray out = new JSONArray();
+        for (TLRPC.ReactionCount rc : chosenReactions(message)) {
+            out.put(reactionIdentityJson(rc.reaction));
+        }
+        return out;
+    }
+
+    private static boolean sameReaction(TLRPC.Reaction a,
+                                        TLRPC.Reaction b) {
+        if (a instanceof TLRPC.TL_reactionEmoji
+                && b instanceof TLRPC.TL_reactionEmoji) {
+            String ea = ((TLRPC.TL_reactionEmoji) a).emoticon;
+            String eb = ((TLRPC.TL_reactionEmoji) b).emoticon;
+            return ea != null && ea.equals(eb);
+        }
+        if (a instanceof TLRPC.TL_reactionCustomEmoji
+                && b instanceof TLRPC.TL_reactionCustomEmoji) {
+            return ((TLRPC.TL_reactionCustomEmoji) a).document_id
+                    == ((TLRPC.TL_reactionCustomEmoji) b).document_id;
+        }
+        return a instanceof TLRPC.TL_reactionPaid
+                && b instanceof TLRPC.TL_reactionPaid;
+    }
+
+    private static String stripVariationSelector(String emoji) {
+        return emoji == null ? "" : emoji.replace("\uFE0F", "");
+    }
+
+    /**
+     * Canonical form of an emoji within a candidate set: exact
+     * match first, then U+FE0F-insensitive (heart with/without
+     * variation selector). Null when nothing matches.
+     */
+    private static String canonicalEmoji(String emoji,
+                                         java.util.Collection<String>
+                                                 candidates) {
+        if (emoji == null) {
+            return null;
+        }
+        if (candidates.contains(emoji)) {
+            return emoji;
+        }
+        String stripped = stripVariationSelector(emoji);
+        for (String candidate : candidates) {
+            if (stripVariationSelector(candidate).equals(stripped)) {
+                return candidate;
+            }
+        }
+        return null;
+    }
+
+    private static String getAllowedReactions(JSONObject args,
+                                              int currentAccount)
+            throws Exception {
+        int account = accountFromArgs(args, currentAccount);
+        Resolved r = resolveReactionChat(account, args);
+        AllowedReactions allowed =
+                computeAllowedReactions(account, r);
+        JSONObject data = allowed.summaryJson(account);
+        if (args.has("message_id") && !args.isNull("message_id")) {
+            int messageId = args.optInt("message_id", 0);
+            if (messageId <= 0) {
+                return error("message_id must be a positive integer",
+                        "invalid_arguments");
+            }
+            FetchedMessage fetched =
+                    fetchOneMessage(account, r, messageId);
+            if (fetched.message == null) {
+                JSONObject extras = allowed.summaryJson(account);
+                extras.put("message_id", messageId);
+                return errorWithExtras("message " + messageId
+                        + " not found in " + r.title
+                        + (fetched.error != null
+                                ? " (" + fetched.error + ")" : ""),
+                        "message_not_found", extras);
+            }
+            data.put("message_id", messageId);
+            data.put("current_reactions",
+                    currentReactionsJson(fetched.message));
+            data.put("chosen_by_me",
+                    chosenByMeJson(fetched.message));
+            boolean canReact = fetched.message.action == null
+                    && (allowed.allowed.length() > 0
+                            || allowed.customAllowed
+                            || allowed.paidAvailable);
+            data.put("can_react", canReact);
+        }
+        // Read-only: no visible navigation side effect.
+        return ok(data);
+    }
+
+    private static String reactToMessage(JSONObject args,
+                                         int currentAccount)
+            throws Exception {
+        int account = accountFromArgs(args, currentAccount);
+        int messageId = args.optInt("message_id", 0);
+        if (messageId <= 0) {
+            return error("message_id is required (positive integer)",
+                    "invalid_arguments");
+        }
+        boolean emojiGiven = args.has("emoji")
+                && !args.isNull("emoji");
+        String emoji = emojiGiven
+                ? args.optString("emoji", "").trim() : "";
+        long customId = 0;
+        if (args.has("custom_emoji_id")
+                && !args.isNull("custom_emoji_id")) {
+            Object raw = args.opt("custom_emoji_id");
+            try {
+                customId = raw instanceof Number
+                        ? ((Number) raw).longValue()
+                        : Long.parseLong(String.valueOf(raw).trim());
+            } catch (Exception e) {
+                return error("custom_emoji_id must be a numeric "
+                        + "document id string, got \"" + raw + "\"",
+                        "invalid_arguments");
+            }
+            if (customId <= 0) {
+                return error("custom_emoji_id must be positive",
+                        "invalid_arguments");
+            }
+        }
+        long paidCount = args.has("paid_stars_count")
+                && !args.isNull("paid_stars_count")
+                ? args.optLong("paid_stars_count", 0) : 0;
+        if (args.has("paid_stars_count")
+                && !args.isNull("paid_stars_count")
+                && paidCount <= 0) {
+            return error("paid_stars_count must be at least 1",
+                    "invalid_arguments");
+        }
+        if (paidCount > Integer.MAX_VALUE) {
+            return error("paid_stars_count is too large",
+                    "invalid_arguments");
+        }
+        String action = args.optString("action", "").trim()
+                .toLowerCase(Locale.US);
+        int targets = (!emoji.isEmpty() ? 1 : 0)
+                + (customId > 0 ? 1 : 0) + (paidCount > 0 ? 1 : 0);
+        if (action.isEmpty()) {
+            // Backward compatible default: emoji="" clears, a
+            // named reaction adds.
+            action = targets > 0 ? "add" : "clear";
+            if (targets == 0 && !emojiGiven) {
+                return error("react needs one of emoji / "
+                        + "custom_emoji_id / paid_stars_count, or "
+                        + "action=clear (emoji=\"\" also clears)",
+                        "invalid_arguments");
+            }
+        }
+        if (!action.equals("add") && !action.equals("remove")
+                && !action.equals("clear")) {
+            return error("action must be add|remove|clear, got \""
+                    + action + "\"", "invalid_arguments");
+        }
+        if (action.equals("add") && targets != 1) {
+            return error("react add needs exactly one of emoji / "
+                    + "custom_emoji_id / paid_stars_count",
+                    "invalid_arguments");
+        }
+        if (action.equals("remove")
+                && (paidCount > 0 || targets != 1)) {
+            return error("react remove needs exactly one of emoji "
+                    + "/ custom_emoji_id (paid reactions cannot be "
+                    + "removed this way)", "invalid_arguments");
+        }
+        if (action.equals("clear") && targets != 0) {
+            return error("react clear takes no emoji / "
+                    + "custom_emoji_id / paid_stars_count",
+                    "invalid_arguments");
+        }
+        boolean big = args.optBoolean("big", false);
+
+        Resolved r = resolveReactionChat(account, args);
+        String navNote = maybeOpenVisibly(account, r);
+
+        // Fetch first: never react to a message that is not there.
+        FetchedMessage fetched =
+                fetchOneMessage(account, r, messageId);
+        if (fetched.message == null) {
+            return error("message " + messageId + " not found in "
+                    + r.title + (fetched.error != null
+                            ? " (" + fetched.error + ")" : ""),
+                    "message_not_found");
+        }
+        TLRPC.Message message = fetched.message;
+
+        // Allowed set: required before an add (validation), best
+        // effort for remove/clear (removing your own reaction must
+        // not be blocked by a restriction fetch failure).
+        AllowedReactions allowed = null;
+        String allowedError = null;
+        try {
+            allowed = computeAllowedReactions(account, r);
+        } catch (Exception e) {
+            allowedError = e.getMessage();
+            if (action.equals("add")) {
+                return error("could not verify which reactions "
+                        + "are allowed in " + r.title + ": "
+                        + allowedError + " (nothing was sent)",
+                        "telegram_error");
+            }
+        }
+
+        boolean premium = UserConfig.getInstance(account)
+                .isPremium();
+        TLRPC.Reaction target = null;
+        String canonicalEmoji = null;
+        if (!emoji.isEmpty()) {
+            if (action.equals("add")) {
+                canonicalEmoji = canonicalEmoji(emoji,
+                        allowed.allowedEmoji);
+                if (canonicalEmoji == null) {
+                    JSONObject extras =
+                            allowed.summaryJson(account);
+                    extras.put("reacted", false);
+                    return errorWithExtras("reaction \"" + emoji
+                            + "\" is not allowed in " + r.title
+                            + " (mode=" + allowed.mode + "); "
+                            + "nothing was sent. See "
+                            + "allowed_reactions.",
+                            "reaction_not_allowed", extras);
+                }
+                TLRPC.TL_availableReaction globalEntry =
+                        allowed.globalByEmoji.get(canonicalEmoji);
+                if (globalEntry != null && globalEntry.premium
+                        && !premium
+                        && !allowed.mode.equals("some")) {
+                    JSONObject extras =
+                            allowed.summaryJson(account);
+                    extras.put("reacted", false);
+                    return errorWithExtras("reaction \""
+                            + canonicalEmoji + "\" is Premium-only "
+                            + "and this account is not Premium; "
+                            + "nothing was sent.",
+                            "premium_required", extras);
+                }
+            } else {
+                // Remove: canonicalize against my chosen set, then
+                // the allowed/global sets, else use as given.
+                ArrayList<String> chosenEmoji = new ArrayList<>();
+                for (TLRPC.ReactionCount rc
+                        : chosenReactions(message)) {
+                    if (rc.reaction
+                            instanceof TLRPC.TL_reactionEmoji) {
+                        chosenEmoji.add(((TLRPC.TL_reactionEmoji)
+                                rc.reaction).emoticon);
+                    }
+                }
+                canonicalEmoji = canonicalEmoji(emoji, chosenEmoji);
+                if (canonicalEmoji == null && allowed != null) {
+                    canonicalEmoji = canonicalEmoji(emoji,
+                            allowed.allowedEmoji);
+                    if (canonicalEmoji == null) {
+                        canonicalEmoji = canonicalEmoji(emoji,
+                                allowed.globalByEmoji.keySet());
+                    }
+                }
+                if (canonicalEmoji == null) {
+                    canonicalEmoji = emoji;
+                }
+            }
+            TLRPC.TL_reactionEmoji reaction =
+                    new TLRPC.TL_reactionEmoji();
+            reaction.emoticon = canonicalEmoji;
+            target = reaction;
+        } else if (customId > 0) {
+            if (action.equals("add")) {
+                boolean listed =
+                        allowed.allowedCustomIds.contains(customId);
+                if (!listed && !allowed.customAllowed) {
+                    JSONObject extras =
+                            allowed.summaryJson(account);
+                    extras.put("reacted", false);
+                    return errorWithExtras("custom emoji "
+                            + customId + " is not allowed in "
+                            + r.title + " (mode=" + allowed.mode
+                            + ", custom_emoji_allowed=false); "
+                            + "nothing was sent. See "
+                            + "allowed_reactions.",
+                            "reaction_not_allowed", extras);
+                }
+                if (!listed && !premium) {
+                    JSONObject extras =
+                            allowed.summaryJson(account);
+                    extras.put("reacted", false);
+                    return errorWithExtras("arbitrary custom emoji "
+                            + "reactions require Telegram Premium "
+                            + "and this account is not Premium; "
+                            + "nothing was sent.",
+                            "premium_required", extras);
+                }
+            }
+            TLRPC.TL_reactionCustomEmoji reaction =
+                    new TLRPC.TL_reactionCustomEmoji();
+            reaction.document_id = customId;
+            target = reaction;
+        }
+
+        // Paid stars: availability + explicit consent, or nothing
+        // is spent. Checked before any send.
+        if (paidCount > 0) {
+            if (!allowed.paidAvailable) {
+                JSONObject extras = allowed.summaryJson(account);
+                extras.put("reacted", false);
+                extras.put("stars_spent", 0);
+                return errorWithExtras("paid (stars) reactions are "
+                        + "not available in " + r.title
+                        + "; no stars were spent.",
+                        "paid_reactions_unavailable", extras);
+            }
+            if (!args.optBoolean("allow_paid_stars", false)) {
+                JSONObject extras = allowed.summaryJson(account);
+                extras.put("reacted", false);
+                extras.put("stars_spent", 0);
+                return errorWithExtras("paid reaction would spend "
+                        + paidCount + " stars; not sent. Retry "
+                        + "with allow_paid_stars=true only with "
+                        + "explicit consent to spend them.",
+                        "paid_stars_consent_required", extras);
+            }
+        }
+
+        int paidBefore = 0;
+        for (TLRPC.ReactionCount rc : chosenReactions(message)) {
+            if (rc.reaction instanceof TLRPC.TL_reactionPaid) {
+                paidBefore = rc.count;
+            }
+        }
+        if (message.reactions != null
+                && message.reactions.results != null) {
+            for (TLRPC.ReactionCount rc
+                    : message.reactions.results) {
+                if (rc != null && rc.reaction
+                        instanceof TLRPC.TL_reactionPaid) {
+                    paidBefore = rc.count;
+                }
+            }
+        }
+
+        SyncResult result;
+        if (paidCount > 0) {
+            TLRPC.TL_messages_sendPaidReaction req =
+                    new TLRPC.TL_messages_sendPaidReaction();
+            req.peer = r.inputPeer;
+            req.msg_id = messageId;
+            req.count = (int) paidCount;
+            req.flags |= 1; // privacy present
+            req.privacy = new TL_stars.paidReactionPrivacyDefault();
+            req.random_id = Utilities.random.nextLong()
+                    & 0xFFFFFFFFL
+                    | ((long) ConnectionsManager
+                            .getInstance(account).getCurrentTime()
+                            << 32L);
+            result = sendSync(account, req, 25);
+        } else {
+            // Merge with my existing chosen (non-paid) reactions:
+            // add keeps them (cap: replace earliest chosen_order),
+            // remove drops only the target, clear drops all.
+            ArrayList<TLRPC.Reaction> merged = new ArrayList<>();
+            for (TLRPC.ReactionCount rc : chosenReactions(message)) {
+                if (!(rc.reaction instanceof TLRPC.TL_reactionPaid)) {
+                    merged.add(rc.reaction);
+                }
+            }
+            if (action.equals("clear")) {
+                merged.clear();
+            } else if (action.equals("remove")) {
+                for (int i = merged.size() - 1; i >= 0; i--) {
+                    if (sameReaction(merged.get(i), target)) {
+                        merged.remove(i);
+                    }
+                }
+            } else {
+                boolean already = false;
+                for (TLRPC.Reaction existing : merged) {
+                    if (sameReaction(existing, target)) {
+                        already = true;
+                        break;
+                    }
+                }
+                if (!already) {
+                    int cap = Math.max(1, MessagesController
+                            .getInstance(account)
+                            .getMaxUserReactionsCount());
+                    while (merged.size() >= cap) {
+                        merged.remove(0);
+                    }
+                    merged.add(target);
+                }
+            }
+            TLRPC.TL_messages_sendReaction req =
+                    new TLRPC.TL_messages_sendReaction();
+            req.peer = r.inputPeer;
+            req.msg_id = messageId;
+            req.big = big && action.equals("add");
+            req.add_to_recent = action.equals("add");
+            if (!merged.isEmpty()) {
+                req.reaction.addAll(merged);
+                req.flags |= 1; // reaction vector present
+            }
+            result = sendSync(account, req, 25);
+        }
+        if (result.error != null) {
+            String errText = result.error.text == null
+                    ? "server error" : result.error.text;
+            boolean unknown = errText.equals("timeout")
+                    || errText.startsWith("interrupted");
+            JSONObject extras = new JSONObject();
+            extras.put("reacted", unknown ? "unknown" : false);
+            if (paidCount > 0) {
+                extras.put("stars_spent",
+                        unknown ? "unknown" : 0);
+            }
+            return errorWithExtras("could not react: " + errText
+                    + (unknown ? " (the reaction may still have "
+                            + "been applied; verify with "
+                            + "get_allowed_reactions message_id="
+                            + messageId + " before retrying"
+                            + (paidCount > 0 ? ", a retry could "
+                                    + "spend stars twice" : "")
+                            + ")" : ""),
+                    unknown ? "timeout" : "telegram_error", extras);
         }
         if (result.response instanceof TLRPC.Updates) {
-            processUpdatesAsync(account, (TLRPC.Updates) result.response);
+            processUpdatesAsync(account,
+                    (TLRPC.Updates) result.response);
         }
+
+        // Verify by re-fetching: verified only when the intended
+        // state is actually shown.
+        FetchedMessage after =
+                fetchOneMessage(account, r, messageId);
         JSONObject data = new JSONObject();
         data.put("reacted", true);
+        data.put("action", action);
+        data.put("account", account);
         data.put("chat", r.title);
+        data.put("chat_id", r.dialogId);
+        data.put("direct", r.direct);
         data.put("message_id", messageId);
-        data.put("emoji", emoji);
-        data.put("verified", true);
+        if (canonicalEmoji != null) {
+            data.put("emoji", canonicalEmoji);
+        } else if (customId > 0) {
+            data.put("custom_emoji_id", String.valueOf(customId));
+        } else if (paidCount > 0) {
+            data.put("paid_stars_count", paidCount);
+            data.put("stars_spent", paidCount);
+        } else {
+            data.put("emoji", "");
+        }
+        if (allowed != null) {
+            data.put("mode", allowed.mode);
+            data.put("source", allowed.source);
+        } else if (allowedError != null) {
+            data.put("allowed_check_error", allowedError);
+        }
+        boolean verified = false;
+        if (after.message != null) {
+            data.put("reactions_after",
+                    currentReactionsJson(after.message));
+            data.put("chosen_by_me",
+                    chosenByMeJson(after.message));
+            ArrayList<TLRPC.ReactionCount> chosenAfter =
+                    chosenReactions(after.message);
+            if (paidCount > 0) {
+                for (TLRPC.ReactionCount rc : chosenAfter) {
+                    if (rc.reaction
+                            instanceof TLRPC.TL_reactionPaid
+                            && rc.count >= paidBefore + paidCount) {
+                        verified = true;
+                    }
+                }
+            } else if (action.equals("add")) {
+                for (TLRPC.ReactionCount rc : chosenAfter) {
+                    if (sameReaction(rc.reaction, target)) {
+                        verified = true;
+                    }
+                }
+            } else if (action.equals("remove")) {
+                verified = true;
+                for (TLRPC.ReactionCount rc : chosenAfter) {
+                    if (sameReaction(rc.reaction, target)) {
+                        verified = false;
+                    }
+                }
+            } else {
+                verified = true;
+                for (TLRPC.ReactionCount rc : chosenAfter) {
+                    if (!(rc.reaction
+                            instanceof TLRPC.TL_reactionPaid)) {
+                        verified = false;
+                    }
+                }
+            }
+        } else {
+            data.put("verify_error", "could not re-fetch the "
+                    + "message to verify"
+                    + (after.error != null
+                            ? " (" + after.error + ")" : ""));
+        }
+        data.put("verified", verified);
+        if (!verified && after.message != null) {
+            data.put("note", "Telegram accepted the reaction but "
+                    + "the re-fetched message does not show the "
+                    + "intended state yet; check reactions_after");
+        }
         putNavNote(data, navNote);
         return ok(data);
     }

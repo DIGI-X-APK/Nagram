@@ -40,6 +40,10 @@ import java.util.Locale;
  *    taps require confirm=true. Log out / account deletion are not
  *    exposed as tools at all.
  * 4. Authentication (Bearer token) is enforced by VeloMcpServer.
+ * 5. report files ONE Telegram report for ONE explicitly named
+ *    target (post link, or chat + message_id, or whole chat) with
+ *    confirm=true. There is no bulk/mass reporting mode and no
+ *    loop over accounts, by design.
  */
 public class VeloMcpTools {
 
@@ -201,13 +205,26 @@ public class VeloMcpTools {
                             prop("max_id", "integer", "optional: mark read only up to this message id"),
                             prop("account", "integer", ACCOUNT)),
                     req("chat")));
+            tools.put(def("get_allowed_reactions",
+                    "Read-only: which reactions are actually allowed in one explicitly named chat (channel posts, supergroups, groups, private/bot, Saved Messages; direct=true for a channel's direct messages). Call this BEFORE react: it returns mode (all|some|none), source (server|cache|default_private), allowed_reactions (emoji entries with title/premium/inactive/enabled, custom-emoji entries with custom_emoji_id as a string), custom_emoji_allowed (arbitrary custom emoji; in mode=some only the listed custom ids), paid_reactions_available (stars), max_user_reactions and reactions_limit. With message_id it also returns current_reactions (including paid {type:\"paid\",count,chosen_by_me}), chosen_by_me and can_react. The chat's own restriction is fetched fresh from Telegram; if that fails a cached restriction is used (source=cache), and if neither exists the call errors instead of guessing.",
+                    props(prop("chat", "string", CHAT),
+                            prop("message_id", "integer", "optional: also report this message's current reactions, your chosen ones and can_react"),
+                            prop("direct", "boolean", "true for a channel's direct messages (monoforum)"),
+                            prop("account", "integer", ACCOUNT)),
+                    req("chat")));
             tools.put(def("react",
-                    "Add or remove an emoji reaction on a message in an explicitly named chat (channel posts included). Empty emoji string removes your reaction.",
+                    "React to a message in an explicitly named chat (channel posts included), validated against get_allowed_reactions before anything is sent: a reaction the chat does not allow fails with code reaction_not_allowed (allowed list embedded) and nothing is sent. Exactly one of emoji / custom_emoji_id / paid_stars_count. action: add (default when emoji/custom/paid is given; merges with your existing chosen reactions up to max_user_reactions, replacing the earliest at the cap), remove (removes only that emoji/custom), clear (default when emoji=\"\"; removes all your non-paid reactions). Paid stars reactions additionally require paid_reactions_available in that chat AND allow_paid_stars=true (explicit consent); without either, nothing is spent. Result is verified by re-fetching the message: reactions_after, chosen_by_me, verified (true only when the intended state is shown).",
                     props(prop("chat", "string", CHAT),
                             prop("message_id", "integer", "message id (required)"),
-                            prop("emoji", "string", "reaction emoji, e.g. a heart; empty string removes (required)"),
+                            prop("emoji", "string", "reaction emoji, e.g. a heart; empty string clears your reactions (backward compatible)"),
+                            prop("custom_emoji_id", "string", "custom emoji document id as a string (from get_allowed_reactions / message reactions)"),
+                            prop("action", "string", "add|remove|clear (default: add if emoji/custom/paid given, clear if emoji=\"\")"),
+                            prop("direct", "boolean", "true for a channel's direct messages (monoforum)"),
+                            prop("big", "boolean", "true for the big reaction animation (add only)"),
+                            prop("paid_stars_count", "integer", "stars to spend on a paid reaction (add only; requires allow_paid_stars=true)"),
+                            prop("allow_paid_stars", "boolean", "true only with explicit consent to spend stars"),
                             prop("account", "integer", ACCOUNT)),
-                    req("chat", "message_id", "emoji")));
+                    req("chat", "message_id")));
             tools.put(def("press_button",
                     "Press an inline button of a bot message in an explicitly named chat. Returns the bot's answer/alert and what changed (edited message / new messages). URL and web-app buttons are NOT opened: result has pressed=false and the url.",
                     props(prop("chat", "string", CHAT),
@@ -430,6 +447,18 @@ public class VeloMcpTools {
                             prop("retract", "boolean", "true to retract your vote (options ignored)"),
                             prop("account", "integer", ACCOUNT)),
                     req("message_id")));
+            tools.put(def("report",
+                    "Report ONE post/message or ONE whole chat to Telegram, from one account (account is optional and defaults to the currently selected account), with Telegram's own report reasons. Target is explicit and single: link (t.me/<username>/<message_id>, private t.me/c/<channel_id>/<message_id>, or t.me/<username> for the whole chat), OR chat/chat_id + message_id, OR chat/chat_id alone for the whole peer. reason: spam|fake|violence|child_abuse|pornography|copyright|illegal_drugs|personal_details|geo_irrelevant|other. explanation is the optional free-text comment: it is submitted when Telegram offers a comment stage (some reasons require it; then the error code is explanation_required and nothing was submitted yet, retry with explanation). Requires confirm=true. There is deliberately NO bulk/mass reporting and no multi-account mode: one call = one report. Success is only reported when Telegram answers reportResultReported (reported=true, option_path_chosen shows the exact server options picked, explanation_sent says whether the comment was attached). The reason is auto-matched only at the first option level; deeper sub-options always need an explicit choice: the error (code report_option_choice_required, reported=false) lists the exact options, retry with option_path = option_path_chosen + one exact option text. On timeout the result is code=timeout with reported=\"unknown\" (the report may already have been filed; do not blindly retry). Telegram errors are verbatim.",
+                    props(prop("link", "string", "t.me post/chat link: https://t.me/<username>/<message_id>, https://t.me/c/<channel_id>/<message_id> (private), or https://t.me/<username> (whole chat). Invite links (t.me/+...) cannot be reported."),
+                            prop("chat", "string", "alternative to link: " + CHAT),
+                            prop("chat_id", "integer", "alternative to link: " + CHAT_ID),
+                            prop("message_id", "integer", "message to report, with chat/chat_id; omit to report the whole chat/peer"),
+                            prop("reason", "string", "spam|fake|violence|child_abuse|pornography|copyright|illegal_drugs|personal_details|geo_irrelevant|other (required unless option_path is given)"),
+                            prop("explanation", "string", "optional free-text explanation/comment for the report, max 1024 chars; submitted when Telegram offers a comment stage (required by Telegram for some reasons)"),
+                            propStringArray("option_path", "exact Telegram option texts, level by level from the first choice; use the options list from a report_option_choice_required error"),
+                            prop("confirm", "boolean", "MUST be true: explicit confirmation for this single report"),
+                            prop("account", "integer", ACCOUNT)),
+                    req("confirm")));
             tools.put(def("send_typing",
                     "Send a typing/action indicator to an explicitly named chat. action: typing (default), cancel, record_audio, upload_photo, upload_video, upload_document, choose_sticker. One shot: Telegram shows it for a few seconds; repeat to keep it alive.",
                     props(prop("chat_id", "integer", CHAT_ID),
@@ -784,6 +813,14 @@ public class VeloMcpTools {
         } catch (Exception e) {
             String message = e.getMessage() == null ? "tool call failed"
                     : e.getMessage();
+            if ("report".equals(name)
+                    && !message.contains("not logged in")) {
+                // velo38 audit: an unexpected failure mid-report
+                // cannot honestly claim reported=false.
+                return errorResult(message + " (the report may "
+                        + "already have been filed; do not blindly "
+                        + "retry)", "telegram_error", "unknown");
+            }
             return errorResult(message,
                     message.contains("not logged in")
                             ? "invalid_arguments" : "telegram_error");
@@ -883,6 +920,7 @@ public class VeloMcpTools {
             case "search_messages_page":
             case "pin_message":
             case "vote_poll":
+            case "report":
             case "send_typing":
             case "get_draft":
             case "set_draft":
@@ -904,8 +942,9 @@ public class VeloMcpTools {
 
     /**
      * Bounded per-tool timeout (seconds) enforced by VeloMcpServer.
-     * Nothing waits two minutes: reads 45, sends/uploads 90, media and
-     * long-poll follow their own wait parameter plus slack.
+     * Reads 45, sends/uploads 90, report 120 (6 steps x 10 s plus
+     * resolution), media and long-poll follow their own wait
+     * parameter plus slack.
      */
     public static long timeoutSeconds(String name, JSONObject args) {
         if (args == null) {
@@ -918,6 +957,12 @@ public class VeloMcpTools {
             case "get_message_media":
                 return clampLong(args.optLong("wait_ms", 45000) / 1000 + 15,
                         20, 105);
+            case "report":
+                // velo38 audit: up to 6 report steps x 10 s plus
+                // target resolution must fit, with slack.
+                return 120;
+            case "react":
+            case "get_allowed_reactions":
             case "send_photo":
             case "send_file":
             case "send_media":
@@ -1021,6 +1066,232 @@ public class VeloMcpTools {
             return 0;
         }
         return id;
+    }
+
+    /**
+     * Parses a t.me report target link into {chatArg, messageId}.
+     * velo38 audit: EXACT shapes only, nothing guessed:
+     *   [user] [user,msg] [user,topic,msg]
+     *   [c,id] [c,id,msg] [c,id,topic,msg]
+     *   [s,user] [s,user,msg]
+     * Every id segment must be a positive number and the username
+     * must contain a letter (a purely numeric "username" is not a
+     * username). comment=/thread= query params name a discussion
+     * comment, not the post itself, so they are rejected with a
+     * clear error instead of being silently stripped (which would
+     * report the wrong message). Invite links are refused: they
+     * name no reportable peer until joined. Null + error[0] on
+     * anything else.
+     */
+    private static String[] parseReportLink(String link, String[] error) {
+        String value = link == null ? "" : link.trim();
+        String lower = value.toLowerCase(Locale.US);
+        if (lower.startsWith("tg://resolve")) {
+            String domain = null;
+            int post = 0;
+            String query = value.substring(
+                    Math.min(value.length(), "tg://resolve".length()));
+            for (String pair : query.replace('?', '&').split("&")) {
+                int eq = pair.indexOf('=');
+                if (eq <= 0) {
+                    continue;
+                }
+                String key = pair.substring(0, eq).trim()
+                        .toLowerCase(Locale.US);
+                String val = pair.substring(eq + 1).trim();
+                if (key.equals("comment") || key.equals("thread")) {
+                    error[0] = reportCommentLinkError(link);
+                    return null;
+                } else if (key.equals("domain")) {
+                    domain = val;
+                } else if (key.equals("post")) {
+                    post = parsePositiveId(val);
+                    if (post <= 0) {
+                        error[0] = "report: tg:// link post must be "
+                                + "a positive message id, got \""
+                                + val + "\" in \"" + link + "\"";
+                        return null;
+                    }
+                }
+            }
+            if (domain == null || !isReportUsername(domain)) {
+                error[0] = "report: unrecognized link \"" + link
+                        + "\" (tg://resolve needs domain=<username> "
+                        + "with a letter in it)";
+                return null;
+            }
+            return new String[]{domain, String.valueOf(post)};
+        }
+        for (String prefix : new String[]{"https://", "http://"}) {
+            if (lower.startsWith(prefix)) {
+                value = value.substring(prefix.length());
+                lower = lower.substring(prefix.length());
+                break;
+            }
+        }
+        String rest = null;
+        for (String host : new String[]{"t.me/", "telegram.me/",
+                "telegram.dog/"}) {
+            if (lower.startsWith(host)) {
+                rest = value.substring(host.length());
+                break;
+            }
+        }
+        if (rest == null) {
+            error[0] = "report: link must be a t.me link "
+                    + "(t.me/<username>/<message_id> or "
+                    + "t.me/c/<channel_id>/<message_id>), got \""
+                    + link + "\"";
+            return null;
+        }
+        int hashAt = rest.indexOf('#');
+        if (hashAt >= 0) {
+            rest = rest.substring(0, hashAt);
+        }
+        int queryAt = rest.indexOf('?');
+        if (queryAt >= 0) {
+            String query = rest.substring(queryAt + 1);
+            rest = rest.substring(0, queryAt);
+            for (String pair : query.split("&")) {
+                int eq = pair.indexOf('=');
+                String key = (eq >= 0 ? pair.substring(0, eq) : pair)
+                        .trim().toLowerCase(Locale.US);
+                if (key.equals("comment") || key.equals("thread")) {
+                    error[0] = reportCommentLinkError(link);
+                    return null;
+                }
+            }
+        }
+        if (rest.endsWith("/")) {
+            rest = rest.substring(0, rest.length() - 1);
+        }
+        String[] segments = rest.split("/", -1);
+        for (int i = 0; i < segments.length; i++) {
+            segments[i] = segments[i].trim();
+            if (segments[i].isEmpty()) {
+                error[0] = reportLinkFormError(link);
+                return null;
+            }
+        }
+        String first = segments[0];
+        if (first.startsWith("+")
+                || first.equalsIgnoreCase("joinchat")) {
+            error[0] = "report refused: invite links cannot be "
+                    + "reported; join/open the chat first, then "
+                    + "report by chat id or post link";
+            return null;
+        }
+        if (first.equalsIgnoreCase("c")) {
+            // [c,id] [c,id,msg] [c,id,topic,msg]
+            if (segments.length < 2 || segments.length > 4) {
+                error[0] = reportLinkFormError(link);
+                return null;
+            }
+            long channelId = parsePositiveLong(segments[1]);
+            if (channelId <= 0) {
+                error[0] = "report: private link channel id is not "
+                        + "a positive number: \"" + link + "\"";
+                return null;
+            }
+            int messageId = 0;
+            if (segments.length >= 3) {
+                messageId = parsePositiveId(
+                        segments[segments.length - 1]);
+                if (messageId <= 0
+                        || (segments.length == 4
+                                && parsePositiveId(segments[2]) <= 0)) {
+                    error[0] = reportLinkFormError(link);
+                    return null;
+                }
+            }
+            return new String[]{String.valueOf(-channelId),
+                    String.valueOf(messageId)};
+        }
+        if (first.equalsIgnoreCase("s")) {
+            // [s,user] [s,user,msg]
+            if (segments.length < 2 || segments.length > 3
+                    || !isReportUsername(segments[1])) {
+                error[0] = reportLinkFormError(link);
+                return null;
+            }
+            int messageId = 0;
+            if (segments.length == 3) {
+                messageId = parsePositiveId(segments[2]);
+                if (messageId <= 0) {
+                    error[0] = reportLinkFormError(link);
+                    return null;
+                }
+            }
+            return new String[]{segments[1],
+                    String.valueOf(messageId)};
+        }
+        // [user] [user,msg] [user,topic,msg]
+        if (segments.length > 3 || !isReportUsername(first)) {
+            error[0] = "report: link username is not valid (must "
+                    + "contain a letter): \"" + link + "\"";
+            return null;
+        }
+        int messageId = 0;
+        if (segments.length >= 2) {
+            messageId = parsePositiveId(
+                    segments[segments.length - 1]);
+            if (messageId <= 0
+                    || (segments.length == 3
+                            && parsePositiveId(segments[1]) <= 0)) {
+                error[0] = reportLinkFormError(link);
+                return null;
+            }
+        }
+        return new String[]{first, String.valueOf(messageId)};
+    }
+
+    private static String reportLinkFormError(String link) {
+        return "report: unrecognized link form \"" + link
+                + "\" (expected t.me/<username>[/<topic>]"
+                + "/<message_id>, t.me/c/<channel_id>[/<topic>]"
+                + "/<message_id>, t.me/s/<username>/<message_id>, "
+                + "or t.me/<username> for the whole chat)";
+    }
+
+    private static String reportCommentLinkError(String link) {
+        return "report refused: \"" + link + "\" has a comment=/"
+                + "thread= parameter, which names a discussion "
+                + "comment, not the post itself. Report the "
+                + "comment by its own chat + message_id (the "
+                + "discussion group), or drop the parameter to "
+                + "report the post.";
+    }
+
+    /** Username shape plus at least one letter (not all digits/_). */
+    private static boolean isReportUsername(String value) {
+        if (value == null || !value.matches("[A-Za-z0-9_]{3,}")) {
+            return false;
+        }
+        for (int i = 0; i < value.length(); i++) {
+            char c = value.charAt(i);
+            if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static int parsePositiveId(String value) {
+        long parsed = parsePositiveLong(value);
+        return parsed > 0 && parsed <= Integer.MAX_VALUE
+                ? (int) parsed : -1;
+    }
+
+    private static long parsePositiveLong(String value) {
+        if (value == null || !value.matches("[0-9]+")) {
+            return -1;
+        }
+        try {
+            long parsed = Long.parseLong(value);
+            return parsed > 0 ? parsed : -1;
+        } catch (NumberFormatException e) {
+            return -1;
+        }
     }
 
     private static VeloHttp.Request synthetic(VeloHttp.Method method,
@@ -1347,6 +1618,178 @@ public class VeloMcpTools {
                 out = phoneApi(VeloHttp.Method.POST, "/api/tg/vote",
                         null, body, error);
                 break;
+            }
+            case "report": {
+                // velo38: ONE report, ONE explicit target, ONE
+                // account (account optional, default selected).
+                // confirm is enforced here AND in the endpoint;
+                // there is no bulk mode to fall into. Every
+                // failure carries reported=false (nothing was
+                // submitted) except a timeout, which the endpoint
+                // reports as reported="unknown".
+                for (String bulk : new String[]{"message_ids",
+                        "chat_ids", "links", "accounts"}) {
+                    if (args.has(bulk) && !args.isNull(bulk)) {
+                        return reportErrorResult(name + " refused: \""
+                                + bulk + "\" is a bulk field; "
+                                + "report takes ONE explicit target "
+                                + "per call. There is no bulk/mass "
+                                + "reporting.",
+                                "invalid_arguments");
+                    }
+                }
+                if (!args.optBoolean("confirm", false)) {
+                    return reportErrorResult(name + " refused: "
+                            + "confirm=true is required. One "
+                            + "explicit target per call only (link, "
+                            + "or chat + message_id, or whole "
+                            + "chat); there is no bulk reporting.",
+                            "safety_refused");
+                }
+                Object messageIdArg = args.opt("message_id");
+                if (messageIdArg != null
+                        && !(messageIdArg instanceof Number)) {
+                    return reportErrorResult(name + ": message_id "
+                            + "must be a positive integer, got \""
+                            + messageIdArg + "\"",
+                            "invalid_arguments");
+                }
+                int messageId = args.optInt("message_id", 0);
+                if (messageId < 0) {
+                    return reportErrorResult(name + ": message_id "
+                            + "must not be negative (got "
+                            + messageId + "); omit it to report "
+                            + "the whole chat",
+                            "invalid_arguments");
+                }
+                JSONArray optionPath = args.optJSONArray("option_path");
+                if (optionPath != null) {
+                    for (int i = 0; i < optionPath.length(); i++) {
+                        Object entry = optionPath.opt(i);
+                        if (!(entry instanceof String)
+                                || ((String) entry).trim().isEmpty()) {
+                            return reportErrorResult(name
+                                    + ": option_path[" + i + "] is "
+                                    + "empty; every entry must be "
+                                    + "an exact Telegram option text",
+                                    "invalid_arguments");
+                        }
+                    }
+                }
+                String explanation = args.optString("explanation", "")
+                        .trim();
+                if (explanation.length() > 1024) {
+                    return reportErrorResult(name + ": explanation "
+                            + "is " + explanation.length()
+                            + " chars; the cap is 1024. Shorten it "
+                            + "and retry (nothing was submitted)",
+                            "invalid_arguments");
+                }
+                String link = args.optString("link", "").trim();
+                String chatArg = args.optString("chat", "").trim();
+                if (link.isEmpty() && (chatArg.contains("t.me/")
+                        || chatArg.contains("telegram.me/")
+                        || chatArg.startsWith("tg://"))) {
+                    link = chatArg;
+                    chatArg = "";
+                }
+                long chatId;
+                if (!link.isEmpty()) {
+                    String[] parsed = parseReportLink(link, error);
+                    if (parsed == null) {
+                        return reportErrorResult(error[0],
+                                "invalid_arguments");
+                    }
+                    int linkMessageId = Integer.parseInt(parsed[1]);
+                    if (messageId > 0 && linkMessageId > 0
+                            && messageId != linkMessageId) {
+                        return reportErrorResult(name + ": message_id "
+                                + messageId + " conflicts with the "
+                                + "link message " + linkMessageId
+                                + "; pass only one target",
+                                "invalid_arguments");
+                    }
+                    if (linkMessageId > 0) {
+                        messageId = linkMessageId;
+                    }
+                    JSONObject idArgs = new JSONObject();
+                    idArgs.put("chat", parsed[0]);
+                    chatId = resolveChatId(name, idArgs, account, error);
+                    if (chatId != 0 && args.optLong("chat_id", 0) != 0
+                            && normalizeDialogId(account,
+                                    args.optLong("chat_id", 0))
+                                    != chatId) {
+                        return reportErrorResult(name + ": chat_id "
+                                + "conflicts with the link target; "
+                                + "pass only one target",
+                                "invalid_arguments");
+                    }
+                    if (chatId != 0 && !chatArg.isEmpty()
+                            && !chatArg.equalsIgnoreCase(parsed[0])) {
+                        return reportErrorResult(name + ": chat \""
+                                + chatArg + "\" conflicts with the "
+                                + "link target; pass only one target",
+                                "invalid_arguments");
+                    }
+                } else {
+                    chatId = resolveChatId(name, args, account, error);
+                }
+                if (chatId == 0) {
+                    // velo38 audit: a named target that cannot be
+                    // resolved is not_found, not a safety refusal.
+                    String resolveError = error[0] == null
+                            ? "report: target could not be resolved"
+                            : error[0];
+                    String code = resolveError.contains(
+                            "could not be resolved")
+                            || resolveError.contains("not found")
+                            ? "not_found" : "safety_refused";
+                    return reportErrorResult(resolveError, code);
+                }
+                if (chatId == UserConfig.getInstance(account)
+                        .getClientUserId()) {
+                    return reportErrorResult(name + " refused: the "
+                            + "target is your own account / Saved "
+                            + "Messages", "invalid_arguments");
+                }
+                if (chatId == 4242424242L) {
+                    return reportErrorResult(name + " refused: the "
+                            + "Velo-AI chat itself is not a valid "
+                            + "MCP target", "safety_refused");
+                }
+                String reason = args.optString("reason", "").trim();
+                if (reason.isEmpty() && (optionPath == null
+                        || optionPath.length() == 0)) {
+                    return reportErrorResult(name + ": reason is "
+                            + "required (spam|fake|violence|"
+                            + "child_abuse|pornography|copyright|"
+                            + "illegal_drugs|personal_details|"
+                            + "geo_irrelevant|other), or option_path "
+                            + "with exact server option texts",
+                            "invalid_arguments");
+                }
+                JSONObject body = new JSONObject();
+                body.put("account", account);
+                body.put("chat", chatId);
+                body.put("message_id", messageId);
+                body.put("reason", reason);
+                body.put("explanation", explanation);
+                if (optionPath != null) {
+                    body.put("option_path", optionPath);
+                }
+                body.put("confirm", true);
+                // Direct handle (not phoneApi) so structured extras
+                // (options list, option_path_chosen) reach the caller.
+                VeloHttp.Response response = VeloPhoneApi.handle(
+                        synthetic(VeloHttp.Method.POST,
+                                "/api/tg/report", null, body));
+                if (response == null) {
+                    return reportErrorResult("internal: no contract "
+                            + "route for /api/tg/report",
+                            "telegram_error");
+                }
+                return resultToMcp(new String(response.body,
+                        StandardCharsets.UTF_8));
             }
             case "send_typing": {
                 long chatId = resolveChatId(name, args, account, error);
@@ -1883,6 +2326,8 @@ public class VeloMcpTools {
                 return "get_chat_info";
             case "react":
                 return "react_to_message";
+            case "get_allowed_reactions":
+                return "get_allowed_reactions";
             case "global_search":
                 return "search_global";
             case "list_accounts":
@@ -2045,6 +2490,8 @@ public class VeloMcpTools {
                 return null;
             }
             case "edit_message":
+            case "react":
+            case "get_allowed_reactions":
                 return explicitTargetError(name, args, "chat", account);
             default:
                 return null;
@@ -2451,7 +2898,18 @@ public class VeloMcpTools {
      * telegram_error|too_large|timeout}. Telegram's own error text is
      * passed through verbatim in "error".
      */
+    /** Report failure before anything was submitted. */
+    private static JSONObject reportErrorResult(String message,
+                                                String code) {
+        return errorResult(message, code, Boolean.FALSE);
+    }
+
     private static JSONObject errorResult(String message, String code) {
+        return errorResult(message, code, null);
+    }
+
+    private static JSONObject errorResult(String message, String code,
+                                          Object reported) {
         try {
             JSONObject text = new JSONObject();
             text.put("ok", false);
@@ -2459,6 +2917,9 @@ public class VeloMcpTools {
             // velo36: code is ALWAYS present.
             text.put("code", code == null || code.isEmpty()
                     ? "telegram_error" : code);
+            if (reported != null) {
+                text.put("reported", reported);
+            }
             JSONObject result = new JSONObject();
             JSONArray content = new JSONArray();
             JSONObject block = new JSONObject();
