@@ -94,7 +94,8 @@ public class VeloPhoneApi {
             case "/api/tg/typing":
                 return post ? typing(request) : null;
             case "/api/tg/draft":
-                return post ? draft(request) : null;
+                return post ? draft(request)
+                        : (get ? draftGet(request) : null);
             case "/api/tg/react":
                 return post ? react(request) : null;
             case "/api/tg/press_button":
@@ -1905,6 +1906,34 @@ public class VeloPhoneApi {
         }
         JSONObject out = new JSONObject();
         out.put("draft_saved", true);
+        return ok(out);
+    }
+
+    /** GET /api/tg/draft?account=&chat= -> {draft:{text,date}|null} */
+    private static VeloHttp.Response draftGet(VeloHttp.Request request)
+            throws Exception {
+        int account = accountOf(request);
+        if (!validAccount(account)) {
+            return badAccount();
+        }
+        long chatId = normalizeDialogId(parseLong(request.param("chat"), 0));
+        if (chatId == 0) {
+            return fail("chat is required");
+        }
+        TLRPC.DraftMessage draft = MediaDataController.getInstance(account)
+                .getDraft(chatId, 0);
+        JSONObject out = new JSONObject();
+        out.put("chat_id", chatId);
+        if (draft instanceof TLRPC.TL_draftMessage
+                && draft.message != null && !draft.message.isEmpty()) {
+            JSONObject o = new JSONObject();
+            o.put("text", draft.message);
+            o.put("date", draft.date);
+            o.put("entities", entitiesJson(draft.entities));
+            out.put("draft", o);
+        } else {
+            out.put("draft", JSONObject.NULL);
+        }
         return ok(out);
     }
 

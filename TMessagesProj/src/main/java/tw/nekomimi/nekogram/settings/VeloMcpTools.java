@@ -11,11 +11,16 @@ import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Locale;
 
 /**
- * MCP tool surface (velo26): every tool the laptop agent can call over
+ * MCP tool surface (velo26, completed velo34): every tool the laptop
+ * agent can call over
  * http://phone-ip:9010. This class only (a) describes the tools with JSON
  * Schemas for tools/list, (b) enforces the MCP safety locks in code, and
  * (c) delegates execution to {@link VeloAiTools} on the MCP worker thread
@@ -38,13 +43,28 @@ public class VeloMcpTools {
 
     private static final String CHAT =
             "target chat, REQUIRED and explicit: exact username without @ "
-                    + "(e.g. \"somechannel\") or numeric dialog id "
-                    + "(e.g. -1001234567890 or 123456789), or \"saved\" for "
-                    + "Saved Messages. Empty values and \"this chat\"/\"here\"/"
-                    + "\"current\" are refused: the server never guesses a target.";
+                    + "(e.g. \"somechannel\") or numeric dialog id, or "
+                    + "\"saved\" for Saved Messages. Dialog ids are "
+                    + "phone-side: user/bot = +user_id, basic group = "
+                    + "-chat_id, channel/supergroup = -channel_id (NOT the "
+                    + "Bot-API -100... form; that form and telegram-tt "
+                    + "-(10^12+id) are accepted and normalized). Empty "
+                    + "values and \"this chat\"/\"here\"/\"current\" are "
+                    + "refused: the server never guesses a target.";
+    private static final String CHAT_ID =
+            "numeric dialog id (phone-side: user/bot +user_id, basic "
+                    + "group -chat_id, channel/supergroup -channel_id). "
+                    + "Alternative: pass chat=exact username instead.";
     private static final String ACCOUNT =
-            "optional logged-in account index (from list_accounts); "
-                    + "default is the currently selected account";
+            "optional logged-in account index (from list_accounts). "
+                    + "Stateless per request: it selects which account "
+                    + "executes THIS call and never switches the account "
+                    + "selected on the phone (only switch_account and the "
+                    + "UI-control tools touch the phone). Default: the "
+                    + "currently selected account.";
+    /** Decoded base64 upload cap; larger files: put the file on the
+     *  phone and pass path instead. */
+    private static final int MAX_UPLOAD_BYTES = 32 * 1024 * 1024;
 
     // ------------------------------------------------------------------
     // Tool definitions for tools/list (MCP format)
@@ -77,7 +97,8 @@ public class VeloMcpTools {
                     props(), req()));
             tools.put(def("chat_info",
                     "Complete profile info for one user/bot/group/channel: names, usernames, bio/about, birthday and age (users), personal channel, linked discussion group, phone if visible, premium/verified/scam/fake flags, bot info, member count, description, and for channels monoforum (direct messages) availability and price. Read-only; works for public chats that are not joined.",
-                    props(prop("chat", "string", CHAT)),
+                    props(prop("chat", "string", CHAT),
+                            prop("account", "integer", ACCOUNT)),
                     req("chat")));
             tools.put(def("get_members",
                     "List members of a group/supergroup/channel straight from Telegram: user_id, name, username, role (owner/admin/member/member (you)/restricted), bot/premium/verified flags. filter: admins (default), recent, bots, search (needs query). Paginate with offset+limit (max 200). If Telegram hides the list for non-members, the verbatim server error is returned; names are never invented. Read-only.",
@@ -85,7 +106,8 @@ public class VeloMcpTools {
                             prop("filter", "string", "\"admins\" (default), \"recent\", \"bots\" or \"search\""),
                             prop("query", "string", "search text, required for filter=search"),
                             prop("limit", "integer", "how many, default 100, max 200"),
-                            prop("offset", "integer", "pagination offset, default 0")),
+                            prop("offset", "integer", "pagination offset, default 0"),
+                            prop("account", "integer", ACCOUNT)),
                     req("chat")));
             tools.put(def("read_messages",
                     "Read messages of one chat, newest first, with pagination: limit (default 20, max 100), before_id=oldest_id of the previous page for older messages; repeat until has_more=false to reach the first message. Each message: id, sender, text, date, media kind, reply_to (+snippet), inline buttons, hyperlink entities, reactions, and for channel posts views/forwards. Works for public channels that are not joined. direct=true on a channel reads its direct-messages (monoforum) instead; sender selects one sender thread (channel managers). Read-only.",
@@ -110,67 +132,80 @@ public class VeloMcpTools {
                     "Edit the text of one of the user's own messages in an explicitly named chat. Server-verified. The chat must be named in the call (exact username or dialog id).",
                     props(prop("chat", "string", CHAT),
                             prop("message_id", "integer", "id of the message to edit (required)"),
-                            prop("text", "string", "the new message text (required)")),
+                            prop("text", "string", "the new message text (required)"),
+                            prop("account", "integer", ACCOUNT)),
                     req("chat", "message_id", "text")));
             tools.put(def("delete_messages",
                     "DESTRUCTIVE: delete messages in an explicitly named chat. Requires confirm=true in the call, otherwise refused. revoke=true (default) deletes for everyone where Telegram allows; false deletes only locally/for the user. Server response is verified and reported honestly (verified flag).",
                     props(prop("chat", "string", CHAT),
                             propArray("message_ids", "message ids to delete (required)"),
                             prop("revoke", "boolean", "true to delete for everyone where allowed (default true)"),
-                            prop("confirm", "boolean", "MUST be true: explicit confirmation for this destructive call")),
+                            prop("confirm", "boolean", "MUST be true: explicit confirmation for this destructive call"),
+                            prop("account", "integer", ACCOUNT)),
                     req("chat", "message_ids", "confirm")));
             tools.put(def("delete_chat_history",
                     "DESTRUCTIVE: delete the whole history of an explicitly named chat (the chat itself stays). Requires confirm=true. revoke=true also deletes for everyone where allowed.",
                     props(prop("chat", "string", CHAT),
                             prop("revoke", "boolean", "true to delete for everyone where allowed (default false)"),
-                            prop("confirm", "boolean", "MUST be true: explicit confirmation for this destructive call")),
+                            prop("confirm", "boolean", "MUST be true: explicit confirmation for this destructive call"),
+                            prop("account", "integer", ACCOUNT)),
                     req("chat", "confirm")));
             tools.put(def("leave_chat",
                     "DESTRUCTIVE: leave an explicitly named group/supergroup/channel. Requires confirm=true. Membership loss is verified with the server before success is reported.",
                     props(prop("chat", "string", CHAT),
-                            prop("confirm", "boolean", "MUST be true: explicit confirmation for this destructive call")),
+                            prop("confirm", "boolean", "MUST be true: explicit confirmation for this destructive call"),
+                            prop("account", "integer", ACCOUNT)),
                     req("chat", "confirm")));
             tools.put(def("set_dialog_pin",
                     "Pin or unpin an explicitly named chat in the chat list (pinned=true/false). Resulting dialog state is verified and reported back (verified flag).",
                     props(prop("chat", "string", CHAT),
-                            prop("pinned", "boolean", "true to pin, false to unpin")),
+                            prop("pinned", "boolean", "true to pin, false to unpin"),
+                            prop("account", "integer", ACCOUNT)),
                     req("chat", "pinned")));
             tools.put(def("set_dialog_mute",
                     "Mute (forever) or unmute notifications for an explicitly named chat (muted=true/false). Verified via the local mute state before success is reported.",
                     props(prop("chat", "string", CHAT),
-                            prop("muted", "boolean", "true to mute forever, false to unmute")),
+                            prop("muted", "boolean", "true to mute forever, false to unmute"),
+                            prop("account", "integer", ACCOUNT)),
                     req("chat", "muted")));
             tools.put(def("set_dialog_archive",
                     "Archive an explicitly named chat (move to the Archived folder) or unarchive it (archived=true/false). Verified by folder membership before success is reported.",
                     props(prop("chat", "string", CHAT),
-                            prop("archived", "boolean", "true to archive, false to unarchive")),
+                            prop("archived", "boolean", "true to archive, false to unarchive"),
+                            prop("account", "integer", ACCOUNT)),
                     req("chat", "archived")));
             tools.put(def("block_user",
                     "DESTRUCTIVE: block a user in a private chat (explicit username/dialog id). Requires confirm=true. Post-call block state is reported honestly (verified flag).",
                     props(prop("chat", "string", CHAT),
-                            prop("confirm", "boolean", "MUST be true: explicit confirmation for this destructive call")),
+                            prop("confirm", "boolean", "MUST be true: explicit confirmation for this destructive call"),
+                            prop("account", "integer", ACCOUNT)),
                     req("chat", "confirm")));
             tools.put(def("unblock_user",
                     "Unblock a user in a private chat (explicit username/dialog id). Requires confirm=true. Post-call block state is reported honestly (verified flag).",
                     props(prop("chat", "string", CHAT),
-                            prop("confirm", "boolean", "MUST be true: explicit confirmation for this destructive call")),
+                            prop("confirm", "boolean", "MUST be true: explicit confirmation for this destructive call"),
+                            prop("account", "integer", ACCOUNT)),
                     req("chat", "confirm")));
             tools.put(def("mark_read",
-                    "Mark one explicitly named chat as read. The chat must be named (exact username or dialog id); there is no current-chat fallback over MCP.",
-                    props(prop("chat", "string", CHAT)),
+                    "Mark one explicitly named chat as read. The chat must be named (exact username or dialog id); there is no current-chat fallback over MCP. Optional max_id marks read only up to that message id (server-verified readHistory); without max_id the whole chat is marked read.",
+                    props(prop("chat", "string", CHAT),
+                            prop("max_id", "integer", "optional: mark read only up to this message id"),
+                            prop("account", "integer", ACCOUNT)),
                     req("chat")));
             tools.put(def("react",
                     "Add or remove an emoji reaction on a message in an explicitly named chat (channel posts included). Empty emoji string removes your reaction.",
                     props(prop("chat", "string", CHAT),
                             prop("message_id", "integer", "message id (required)"),
-                            prop("emoji", "string", "reaction emoji, e.g. a heart; empty string removes (required)")),
+                            prop("emoji", "string", "reaction emoji, e.g. a heart; empty string removes (required)"),
+                            prop("account", "integer", ACCOUNT)),
                     req("chat", "message_id", "emoji")));
             tools.put(def("press_button",
                     "Press an inline button of a bot message in an explicitly named chat. Returns the bot's answer/alert and what changed (edited message / new messages). URL and web-app buttons are NOT opened: result has pressed=false and the url.",
                     props(prop("chat", "string", CHAT),
                             prop("message_id", "integer", "message id carrying the buttons (required)"),
                             prop("button", "string", "button text to press"),
-                            prop("button_index", "integer", "button index (0-based, reading order) when text is not given")),
+                            prop("button_index", "integer", "button index (0-based, reading order) when text is not given"),
+                            prop("account", "integer", ACCOUNT)),
                     req("chat", "message_id")));
             tools.put(def("forward_messages",
                     "Forward existing messages from an explicitly named source chat to an explicitly named target chat. Both from_chat and to_chat are required (exact username or dialog id; no defaults, no current-chat fallback). drop_author=true hides the original sender, hide_caption=true drops media captions. Verbatim server result with count/ids is returned; success is never faked.",
@@ -197,7 +232,7 @@ public class VeloMcpTools {
                             prop("account", "integer", ACCOUNT)),
                     req("chat")));
             tools.put(def("send_file",
-                    "Send a file to an EXPLICITLY named chat as a document. Provide either path (on the phone) or data_base64 with file_name. Server-verified: returns message_id. Optional caption. No default target exists.",
+                    "Send a file to an EXPLICITLY named chat as a document. Provide either path (on the phone) or data_base64 with file_name (max 32 MiB decoded; larger files must already be on the phone, pass path). Server-verified: returns message_id. Optional caption. No default target exists.",
                     props(prop("chat", "string", CHAT),
                             prop("path", "string", "local file path on the phone"),
                             prop("data_base64", "string", "base64-encoded file bytes (alternative to path)"),
@@ -210,21 +245,25 @@ public class VeloMcpTools {
                     req("chat")));
             tools.put(def("list_recent_stickers",
                     "List recent stickers of the account. Each item has a media_id; preview images are returned to the caller as image content blocks in the same order. Send one with send_sticker{media_id}. Read-only.",
-                    props(prop("limit", "integer", "how many, default 12, max 24")),
+                    props(prop("limit", "integer", "how many, default 12, max 24"),
+                            prop("account", "integer", ACCOUNT)),
                     req()));
             tools.put(def("list_saved_gifs",
                     "List saved GIFs of the account. Each item has a media_id; preview images are returned to the caller as image content blocks in the same order. Send one with send_gif{media_id}. Read-only.",
-                    props(prop("limit", "integer", "how many, default 12, max 24")),
+                    props(prop("limit", "integer", "how many, default 12, max 24"),
+                            prop("account", "integer", ACCOUNT)),
                     req()));
             tools.put(def("search_gifs",
                     "Search GIFs by query. Each result has a media_id; preview images are returned to the caller as image content blocks in the same order. Send one with send_gif{media_id}. Read-only.",
                     props(prop("query", "string", "search text (required)"),
-                            prop("limit", "integer", "how many, default 12, max 24")),
+                            prop("limit", "integer", "how many, default 12, max 24"),
+                            prop("account", "integer", ACCOUNT)),
                     req("query")));
             tools.put(def("send_sticker",
                     "Send a sticker by media_id (from list_recent_stickers or search results) to an EXPLICITLY named chat. Server-verified for Telegram documents. No default target exists.",
                     props(prop("chat", "string", CHAT),
                             prop("media_id", "string", "media_id like \"m3\" (required)"),
+                            prop("reply_to", "integer", "optional message id to reply to"),
                             prop("direct", "boolean", "true for a channel direct message (monoforum)"),
                             prop("sender", "string", "with direct=true: sender to reply to (managers only)"),
                             prop("allow_paid_stars", "boolean", "true only with explicit consent to pay stars"),
@@ -235,6 +274,7 @@ public class VeloMcpTools {
                     props(prop("chat", "string", CHAT),
                             prop("media_id", "string", "media_id like \"m3\" (required)"),
                             prop("caption", "string", "optional caption text"),
+                            prop("reply_to", "integer", "optional message id to reply to"),
                             prop("direct", "boolean", "true for a channel direct message (monoforum)"),
                             prop("sender", "string", "with direct=true: sender to reply to (managers only)"),
                             prop("allow_paid_stars", "boolean", "true only with explicit consent to pay stars"),
@@ -247,27 +287,32 @@ public class VeloMcpTools {
             tools.put(def("start_bot",
                     "Start (activate) a bot by its exact username, with an optional deep-link start_param. Server-verified.",
                     props(prop("username", "string", "bot username without @ (required)"),
-                            prop("start_param", "string", "optional deep-link parameter")),
+                            prop("start_param", "string", "optional deep-link parameter"),
+                            prop("account", "integer", ACCOUNT)),
                     req("username")));
             tools.put(def("join_chat",
                     "Join a public channel/group by exact username, or by invite link (https://t.me/+...). Membership is verified with the server before joined=true is reported; a false claim is never returned.",
-                    props(prop("chat", "string", "username without @, or invite link (required)")),
+                    props(prop("chat", "string", "username without @, or invite link (required)"),
+                            prop("account", "integer", ACCOUNT)),
                     req("chat")));
             tools.put(def("search_messages",
                     "Search message text across all chats (omit chat) or inside one explicitly named chat. Returns matching messages with chat ids.",
                     props(prop("query", "string", "text to find (required)"),
-                            prop("chat", "string", "optional exact username or dialog id; omit for a global search")),
+                            prop("chat", "string", "optional exact username or dialog id; omit for a global search"),
+                            prop("account", "integer", ACCOUNT)),
                     req("query")));
             tools.put(def("search_chats",
                     "Search only the user's own dialogs by name/username (local). For new public channels/groups/bots use global_search. Read-only.",
-                    props(prop("query", "string", "name or username to find (required)")),
+                    props(prop("query", "string", "name or username to find (required)"),
+                            prop("account", "integer", ACCOUNT)),
                     req("query")));
             tools.put(def("global_search",
                     "Search ALL of Telegram (public channels, groups, bots, users) by name/username. Results include dialog_id (usable directly in read_messages/chat_info/open_chat), type, username, subscriber/member count and joined flag. Workflow: global_search -> chat_info/read_messages on a result -> paginate with before_id. Read-only.",
                     props(prop("query", "string", "name or username to find (required)"),
                             prop("limit", "integer", "how many results, default 20, max 50"),
                             prop("broadcasts", "boolean", "true to return only channels"),
-                            prop("bots", "boolean", "true to return only bots")),
+                            prop("bots", "boolean", "true to return only bots"),
+                            prop("account", "integer", ACCOUNT)),
                     req("query")));
             tools.put(def("open_chat",
                     "Open one explicitly named chat on the phone screen (make it visible for screenshots and UI control). Read-only apart from navigation. The chat must be named exactly.",
@@ -289,8 +334,183 @@ public class VeloMcpTools {
                     props(prop("action", "string", "\"list\", \"create\", \"add\" or \"remove\" (required)"),
                             prop("folder_id", "integer", "folder id, needed for add/remove"),
                             prop("folder_name", "string", "folder name, needed for create"),
-                            prop("chat", "string", "exact username or dialog id, needed for add/remove")),
+                            prop("chat", "string", "exact username or dialog id, needed for add/remove"),
+                            prop("account", "integer", ACCOUNT)),
                     req("action")));
+            // ---- velo34: contract-API tools (stateless per account) ----
+            tools.put(def("velo_status",
+                    "Server status for orientation: app version, MCP port, tool count, selected account, logged-in account count, current live-changes seq cursor (use as since in wait_changes), server time. Read-only, fast. Call this first when unsure what is connected.",
+                    props(prop("account", "integer", ACCOUNT)),
+                    req()));
+            tools.put(def("get_me",
+                    "The account's own user object (id, names, username, phone, premium/verified flags, photo presence). Read-only.",
+                    props(prop("account", "integer", ACCOUNT)),
+                    req()));
+            tools.put(def("get_dialogs_page",
+                    "One page of dialogs straight from Telegram (messages.getDialogs), newest first, with unread counts, draft, folder_ids, muted/pinned/archived state and last_message. Cursor pagination: pass next_offset_date/next_offset_id/next_offset_peer from the previous result until is_fully_loaded=true. folder_id filters by folder (see list_folders); archived=true reads the Archived folder. Read-only.",
+                    props(prop("limit", "integer", "page size, default 50, max 100"),
+                            prop("offset_date", "integer", "cursor: next_offset_date of previous page"),
+                            prop("offset_id", "integer", "cursor: next_offset_id of previous page"),
+                            prop("offset_peer", "integer", "cursor: next_offset_peer dialog id of previous page"),
+                            prop("folder_id", "integer", "only dialogs in this folder"),
+                            prop("archived", "boolean", "true for the Archived folder"),
+                            prop("account", "integer", ACCOUNT)),
+                    req()));
+            tools.put(def("read_history",
+                    "Fast history page for one chat by dialog id (single messages.getHistory call, text/entities/media metadata only, never media bytes). Newest first. Pagination to the FIRST message: repeat with offset_id = next_offset_id of the previous page until has_more=false. limit default 50, max 100. Works for bot/private chats and public channels not joined. For username addressing or monoforum direct messages use read_messages instead. Read-only.",
+                    props(prop("chat_id", "integer", CHAT_ID),
+                            prop("chat", "string", "alternative to chat_id: " + CHAT),
+                            prop("limit", "integer", "page size, default 50, max 100"),
+                            prop("offset_id", "integer", "cursor: only messages older than this id (next_offset_id of previous page); omit for newest"),
+                            prop("account", "integer", ACCOUNT)),
+                    req()));
+            tools.put(def("get_message",
+                    "Fetch ONE message by id from an explicit chat, full contract shape (text, entities, reply/forward info, reactions, inline buttons with callback data, media metadata incl. poll options). Bot/private messages included. Read-only.",
+                    props(prop("chat_id", "integer", CHAT_ID),
+                            prop("chat", "string", "alternative to chat_id: " + CHAT),
+                            prop("message_id", "integer", "message id (required)"),
+                            prop("account", "integer", ACCOUNT)),
+                    req("message_id")));
+            tools.put(def("get_messages_by_id",
+                    "Fetch up to 100 messages by id from one explicit chat in one call (missing/invisible ids are simply absent from the result). Same message shape as get_message. Read-only.",
+                    props(prop("chat_id", "integer", CHAT_ID),
+                            prop("chat", "string", "alternative to chat_id: " + CHAT),
+                            propArray("message_ids", "message ids to fetch, 1..100 (required)"),
+                            prop("account", "integer", ACCOUNT)),
+                    req("message_ids")));
+            tools.put(def("get_peer",
+                    "Full peer object for one dialog id: user/chat object plus full{about, members_count, online_count, linked_chat_id, blocked, pinned_msg_id, common_chats_count, birthday, personal_channel_id}. Read-only.",
+                    props(prop("chat_id", "integer", CHAT_ID),
+                            prop("chat", "string", "alternative to chat_id: " + CHAT),
+                            prop("account", "integer", ACCOUNT)),
+                    req()));
+            tools.put(def("search_peers",
+                    "Search people/chats by name or username: your own dialogs first, then global Telegram results, each with dialog id and joined flag. Read-only. (search_chats = own dialogs only, global_search = public only.)",
+                    props(prop("query", "string", "name or username to find (required)"),
+                            prop("account", "integer", ACCOUNT)),
+                    req("query")));
+            tools.put(def("search_messages_page",
+                    "Search message text with cursor pagination: omit chat/chat_id for global search, or name one chat. Repeat with offset_id = next_offset_id until has_more=false. Returns total count. Read-only.",
+                    props(prop("query", "string", "text to find (required)"),
+                            prop("chat_id", "integer", "optional chat to search inside: " + CHAT_ID),
+                            prop("chat", "string", "optional chat username instead of chat_id"),
+                            prop("limit", "integer", "page size, default 50, max 100"),
+                            prop("offset_id", "integer", "cursor: next_offset_id of previous page"),
+                            prop("account", "integer", ACCOUNT)),
+                    req("query")));
+            tools.put(def("pin_message",
+                    "Pin (pinned=true) or unpin (pinned=false) one message in an explicitly named chat. Silent pin (no notification). Server-verified: Telegram errors are returned verbatim.",
+                    props(prop("chat_id", "integer", CHAT_ID),
+                            prop("chat", "string", "alternative to chat_id: " + CHAT),
+                            prop("message_id", "integer", "message id (required)"),
+                            prop("pinned", "boolean", "true to pin, false to unpin (required)"),
+                            prop("account", "integer", ACCOUNT)),
+                    req("message_id", "pinned")));
+            tools.put(def("vote_poll",
+                    "Vote in a poll message in an explicitly named chat. options: array of option indexes as strings (\"0\", \"1\", ...) or the base64 option values from get_message media.poll.options[].option. Multiple options only for multiple-choice polls. retract=true removes your vote. Server-verified, verbatim Telegram errors.",
+                    props(prop("chat_id", "integer", CHAT_ID),
+                            prop("chat", "string", "alternative to chat_id: " + CHAT),
+                            prop("message_id", "integer", "poll message id (required)"),
+                            propStringArray("options", "option indexes as strings (\"0\",\"1\") or base64 option values from get_message"),
+                            prop("retract", "boolean", "true to retract your vote (options ignored)"),
+                            prop("account", "integer", ACCOUNT)),
+                    req("message_id")));
+            tools.put(def("send_typing",
+                    "Send a typing/action indicator to an explicitly named chat. action: typing (default), cancel, record_audio, upload_photo, upload_video, upload_document, choose_sticker. One shot: Telegram shows it for a few seconds; repeat to keep it alive.",
+                    props(prop("chat_id", "integer", CHAT_ID),
+                            prop("chat", "string", "alternative to chat_id: " + CHAT),
+                            prop("action", "string", "typing|cancel|record_audio|upload_photo|upload_video|upload_document|choose_sticker"),
+                            prop("account", "integer", ACCOUNT)),
+                    req()));
+            tools.put(def("get_draft",
+                    "Read the saved draft text of one explicitly named chat (draft=null when none). Read-only.",
+                    props(prop("chat_id", "integer", CHAT_ID),
+                            prop("chat", "string", "alternative to chat_id: " + CHAT),
+                            prop("account", "integer", ACCOUNT)),
+                    req()));
+            tools.put(def("set_draft",
+                    "Save a draft text for one explicitly named chat (shows in the phone app and syncs via Telegram). Empty text clears the draft. Server-verified.",
+                    props(prop("chat_id", "integer", CHAT_ID),
+                            prop("chat", "string", "alternative to chat_id: " + CHAT),
+                            prop("text", "string", "draft text; empty string clears (required)"),
+                            prop("account", "integer", ACCOUNT)),
+                    req("text")));
+            tools.put(def("set_dialog_flags",
+                    "Set several dialog flags of one explicitly named chat in one call: pinned, archived, muted, unread_mark (booleans; pass at least one). Each applied flag is verified; first failure aborts with its verbatim error. Single-flag tools set_dialog_pin/mute/archive also exist.",
+                    props(prop("chat_id", "integer", CHAT_ID),
+                            prop("chat", "string", "alternative to chat_id: " + CHAT),
+                            prop("pinned", "boolean", "pin/unpin in chat list"),
+                            prop("archived", "boolean", "archive/unarchive"),
+                            prop("muted", "boolean", "mute forever/unmute"),
+                            prop("unread_mark", "boolean", "true marks unread, false marks read"),
+                            prop("account", "integer", ACCOUNT)),
+                    req()));
+            tools.put(def("list_folders",
+                    "List chat folders with id, title, member chat_ids, pinned_ids, emoticon. Read-only. (manage_folders add/remove works per chat; edit_folder replaces membership wholesale.)",
+                    props(prop("account", "integer", ACCOUNT)),
+                    req()));
+            tools.put(def("edit_folder",
+                    "Create a folder (omit folder_id, title required) or edit one (folder_id + optional title and/or chat_ids = FULL new membership list, replacing the old one). Editing an existing folder requires confirm=true. Saved locally and pushed to Telegram; server rejection is reported verbatim.",
+                    props(prop("folder_id", "integer", "existing folder id; omit to create"),
+                            prop("title", "string", "folder title (required when creating)"),
+                            propLongArray("chat_ids", "FULL new membership: dialog ids in this folder"),
+                            prop("confirm", "boolean", "MUST be true when editing an existing folder"),
+                            prop("account", "integer", ACCOUNT)),
+                    req()));
+            tools.put(def("delete_folder",
+                    "DESTRUCTIVE: delete one chat folder by folder_id (chats themselves are untouched). Requires confirm=true. Server-verified.",
+                    props(prop("folder_id", "integer", "folder id from list_folders (required)"),
+                            prop("confirm", "boolean", "MUST be true: explicit confirmation for this destructive call"),
+                            prop("account", "integer", ACCOUNT)),
+                    req("folder_id", "confirm")));
+            tools.put(def("reorder_folders",
+                    "Set the display order of folders: folder_ids in the desired order (from list_folders). Server-verified.",
+                    props(propArray("folder_ids", "folder ids in desired display order (required)"),
+                            prop("account", "integer", ACCOUNT)),
+                    req("folder_ids")));
+            tools.put(def("search_stickers",
+                    "Search stickers by query/emoji text. Each result has a media_id; send it with send_sticker{chat, media_id, reply_to?}. No preview images in this tool (list_recent_stickers has previews). Read-only.",
+                    props(prop("query", "string", "search text or emoji (required)"),
+                            prop("limit", "integer", "how many, default 24, max 50"),
+                            prop("account", "integer", ACCOUNT)),
+                    req("query")));
+            tools.put(def("send_media",
+                    "Send one media/file to an EXPLICITLY named chat, unified: image (jpg/png by mime_type or file_name) is sent as a photo, everything else as a document; as_document=true forces document. Provide data_base64+file_name (max 32 MiB decoded) OR path of a file already on the phone (any size Telegram accepts). Optional caption and reply_to. Server-verified: returns message_id. No default target exists.",
+                    props(prop("chat", "string", CHAT),
+                            prop("data_base64", "string", "base64-encoded bytes, max 32 MiB decoded"),
+                            prop("path", "string", "file path on the phone (alternative to data_base64)"),
+                            prop("file_name", "string", "file name, e.g. photo.jpg / report.pdf (required with data_base64)"),
+                            prop("mime_type", "string", "optional MIME type, e.g. image/jpeg; guessed from file_name when omitted"),
+                            prop("as_document", "boolean", "true to send even images as a document file"),
+                            prop("caption", "string", "optional caption text"),
+                            prop("reply_to", "integer", "optional message id to reply to"),
+                            prop("allow_paid_stars", "boolean", "true only with explicit consent to pay stars"),
+                            prop("account", "integer", ACCOUNT)),
+                    req("chat")));
+            tools.put(def("get_message_media",
+                    "Download the media of ONE message (photo/video/audio/voice/file/sticker/GIF, incl. bot and private chats and webpage/game preview media) and return it ONLY to this MCP caller: image/audio content block, or an embedded resource blob for other files, plus a metadata text block (mime, file_name, bytes). It is NEVER sent to any Telegram chat and has no send target. Already-downloaded files return immediately from the phone copy. thumb=true returns the small thumbnail instead. only_if_downloaded=true never starts a download: returns downloaded=false with sizes when the file is not complete on the phone. max_bytes caps the returned size (default 8 MiB, max 32 MiB); larger files error with their real size so you can retry with thumb or a bigger cap. wait_ms bounds download waiting (default 45000).",
+                    props(prop("chat_id", "integer", CHAT_ID),
+                            prop("chat", "string", "alternative to chat_id: " + CHAT),
+                            prop("message_id", "integer", "message id carrying the media (required)"),
+                            prop("thumb", "boolean", "true for the thumbnail image instead of the full file"),
+                            prop("only_if_downloaded", "boolean", "true to only serve the already-downloaded phone copy, never download"),
+                            prop("max_bytes", "integer", "max returned bytes, default 8388608, max 33554432"),
+                            prop("wait_ms", "integer", "max download wait, default 45000, max 90000"),
+                            prop("account", "integer", ACCOUNT)),
+                    req("message_id")));
+            tools.put(def("get_peer_avatar",
+                    "Profile photo of one user/bot/group/channel as an image content block, returned ONLY to this MCP caller, never sent to any chat. Errors clearly when the peer has no photo or it is not downloaded yet (retry). Read-only.",
+                    props(prop("chat_id", "integer", CHAT_ID),
+                            prop("chat", "string", "alternative to chat_id: " + CHAT),
+                            prop("account", "integer", ACCOUNT)),
+                    req()));
+            tools.put(def("wait_changes",
+                    "Live changes feed (long-poll). First call WITHOUT since: returns the current seq cursor immediately. Then call with since=<seq> and wait_ms (default 20000, max 25000): blocks until events arrive or the wait expires, returns events[] (new_message/edit/delete/read/typing/presence/dialog, each with seq, account, chat_id, message/message_ids when known; gap=true means your cursor fell out of the buffer: refetch state) and the new seq to pass next time. account omitted = selected account; account=-1 = ALL logged-in accounts. Read-only; this is how you watch for new messages without polling read_messages.",
+                    props(prop("since", "integer", "seq cursor from the previous wait_changes/velo_status; omit to get the current cursor"),
+                            prop("wait_ms", "integer", "long-poll wait, default 20000, max 25000"),
+                            prop("chat_id", "integer", "optional: typing names are included for this dialog"),
+                            prop("account", "integer", ACCOUNT + " Special: -1 = all accounts.")),
+                    req()));
             tools.put(def("dump_screen",
                     "FULL UI CONTROL: dump every visible element of the current screen — text, content description, class, bounds [left,top,right,bottom] in screen pixels, clickable/long_clickable/scrollable/editable/enabled/selected/checked flags, and window index — including dialogs, popup menus and bottom sheets when separate-window reading works. If separate windows cannot be read on this device the result says so explicitly (all_windows_readable=false) instead of silently returning only the main window. Elements carry index i for tap/long_press. Read-only.",
                     props(prop("max_elements", "integer", "max elements to return, default 140, max 250")),
@@ -389,6 +609,26 @@ public class VeloMcpTools {
         return wrapper;
     }
 
+    private static JSONObject propStringArray(String name, String description)
+            throws Exception {
+        JSONObject schema = new JSONObject();
+        schema.put("type", "array");
+        JSONObject items = new JSONObject();
+        items.put("type", "string");
+        schema.put("items", items);
+        schema.put("description", description);
+        JSONObject wrapper = new JSONObject();
+        wrapper.put("__name", name);
+        wrapper.put("__schema", schema);
+        return wrapper;
+    }
+
+    private static JSONObject propLongArray(String name, String description)
+            throws Exception {
+        // JSON Schema has no int64 type; dialog ids fit in "integer".
+        return propArray(name, description);
+    }
+
     private static JSONArray req(String... names) {
         JSONArray required = new JSONArray();
         for (String n : names) {
@@ -414,7 +654,9 @@ public class VeloMcpTools {
             if (name == null || name.isEmpty()) {
                 return errorResult("tool name is missing");
             }
-            int account = resolveAccount(args);
+            int account = "wait_changes".equals(name)
+                    && args.optInt("account", 0) == -1
+                    ? -1 : resolveAccount(args);
 
             // Screenshot: image goes ONLY to this caller. This path has no
             // Telegram-send code at all (captureScreenshotOnly only captures).
@@ -422,15 +664,45 @@ public class VeloMcpTools {
                 return screenshotResult(account, args);
             }
 
+            if (isContractTool(name)) {
+                return contractResult(name, args, account);
+            }
+            if ("mark_read".equals(name) && args.optInt("max_id", 0) > 0) {
+                String safety = explicitTargetError(name, args, "chat",
+                        account);
+                if (safety != null) {
+                    return errorResult(safety, "safety_refused");
+                }
+                String[] error = new String[1];
+                JSONObject idArgs = new JSONObject();
+                idArgs.put("chat", args.optString("chat", ""));
+                long chatId = resolveChatId(name, idArgs, account, error);
+                if (chatId == 0) {
+                    return errorResult(error[0], "safety_refused");
+                }
+                JSONObject body = new JSONObject();
+                body.put("account", account);
+                body.put("chat", chatId);
+                body.put("max_id", args.optInt("max_id", 0));
+                JSONObject out = phoneApi(VeloHttp.Method.POST,
+                        "/api/tg/read", null, body, error);
+                return out == null
+                        ? errorResult(error[0], "telegram_error")
+                        : resultToMcp(out.toString());
+            }
+            normalizeChatArg(args, "chat");
+            normalizeChatArg(args, "from_chat");
+            normalizeChatArg(args, "to_chat");
             String internal = internalName(name);
             if (internal == null) {
                 return errorResult("unknown tool: " + name
-                        + " (call tools/list for the full list)");
+                        + " (call tools/list for the full list)",
+                        "unknown_tool");
             }
 
             String safetyError = checkSafety(name, args, account);
             if (safetyError != null) {
-                return errorResult(safetyError);
+                return errorResult(safetyError, "safety_refused");
             }
 
             // Multi-field profile change is four internal tools combined.
@@ -543,6 +815,926 @@ public class VeloMcpTools {
             }
             return out;
         }
+    }
+
+// ------------------------------------------------------------------
+    // velo34 contract tools: reuse VeloPhoneApi / VeloWebApi in-process
+    // via synthetic requests. No duplicated Telegram logic, same safety
+    // locks (explicit target, confirm for destructive, media/screenshot
+    // bytes only ever return to this caller).
+    // ------------------------------------------------------------------
+
+    private static boolean isContractTool(String name) {
+        switch (name) {
+            case "velo_status":
+            case "get_me":
+            case "get_dialogs_page":
+            case "read_history":
+            case "get_message":
+            case "get_messages_by_id":
+            case "get_peer":
+            case "search_peers":
+            case "search_messages_page":
+            case "pin_message":
+            case "vote_poll":
+            case "send_typing":
+            case "get_draft":
+            case "set_draft":
+            case "set_dialog_flags":
+            case "list_folders":
+            case "edit_folder":
+            case "delete_folder":
+            case "reorder_folders":
+            case "search_stickers":
+            case "send_media":
+            case "get_message_media":
+            case "get_peer_avatar":
+            case "wait_changes":
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    /**
+     * Bounded per-tool timeout (seconds) enforced by VeloMcpServer.
+     * Nothing waits two minutes: reads 45, sends/uploads 90, media and
+     * long-poll follow their own wait parameter plus slack.
+     */
+    public static long timeoutSeconds(String name, JSONObject args) {
+        if (args == null) {
+            args = new JSONObject();
+        }
+        switch (name == null ? "" : name) {
+            case "wait_changes":
+                return clampLong(args.optLong("wait_ms", 20000) / 1000 + 15,
+                        15, 40);
+            case "get_message_media":
+                return clampLong(args.optLong("wait_ms", 45000) / 1000 + 15,
+                        20, 105);
+            case "send_photo":
+            case "send_file":
+            case "send_media":
+            case "forward_messages":
+            case "join_chat":
+            case "start_bot":
+            case "set_profile":
+            case "take_screenshot":
+                return 90;
+            case "velo_status":
+            case "get_me":
+            case "send_typing":
+            case "get_draft":
+            case "list_accounts":
+            case "current_account":
+            case "get_current_chat":
+                return 30;
+            default:
+                return 60;
+        }
+    }
+
+    private static long clampLong(long value, long min, long max) {
+        return Math.max(min, Math.min(max, value));
+    }
+
+    private static int clampInt(int value, int min, int max) {
+        return Math.max(min, Math.min(max, value));
+    }
+
+    /** telegram-tt -(10^12+id) and Bot-API -100... -> -channel_id. */
+    private static long normalizeDialogId(long chatId) {
+        return chatId < -1000000000000L ? chatId + 1000000000000L : chatId;
+    }
+
+    /** Rewrites a numeric chat argument to canonical dialog-id form. */
+    private static void normalizeChatArg(JSONObject args, String key) {
+        String value = args.optString(key, "").trim();
+        if (value.isEmpty()) {
+            return;
+        }
+        try {
+            long parsed = Long.parseLong(value);
+            long normalized = normalizeDialogId(parsed);
+            if (normalized != parsed) {
+                args.put(key, String.valueOf(normalized));
+            }
+        } catch (Exception ignored) {
+            // Username form: leave untouched.
+        }
+    }
+
+    /**
+     * Resolves chat_id/chat to a dialog id, or 0 with error[0] set.
+     * Explicit target only: ambiguous values are refused, never guessed.
+     */
+    private static long resolveChatId(String tool, JSONObject args,
+                                      int account, String[] error)
+            throws Exception {
+        long chatId = args.optLong("chat_id", 0);
+        if (chatId != 0) {
+            return normalizeDialogId(chatId);
+        }
+        String chat = args.optString("chat", "");
+        if (isAmbiguousTarget(chat)) {
+            error[0] = tool + " refused: name the chat explicitly with "
+                    + "chat_id (numeric dialog id) or chat (exact username "
+                    + "without @, or \"saved\"). There is no default or "
+                    + "current-chat target over MCP. "
+                    + candidatesText(account);
+            return 0;
+        }
+        if (isVeloAiTarget(chat)) {
+            error[0] = tool + " refused: the Velo-AI chat itself is not a "
+                    + "valid MCP target.";
+            return 0;
+        }
+        String trimmed = chat.trim();
+        if (trimmed.equalsIgnoreCase("saved")) {
+            return UserConfig.getInstance(account).getClientUserId();
+        }
+        try {
+            return normalizeDialogId(Long.parseLong(trimmed));
+        } catch (NumberFormatException ignored) {
+            // Username: resolve through the proven chat_info tool, which
+            // returns the canonical dialog id in "id".
+        }
+        JSONObject infoArgs = new JSONObject();
+        infoArgs.put("chat", trimmed);
+        infoArgs.put("account", account);
+        JSONObject info = runInternalJson("get_chat_info", infoArgs, account);
+        long id = info.optLong("id", 0);
+        if (!info.optBoolean("ok", false) || id == 0) {
+            error[0] = tool + " refused: chat \"" + trimmed + "\" could "
+                    + "not be resolved: "
+                    + info.optString("error", "not found");
+            return 0;
+        }
+        return id;
+    }
+
+    private static VeloHttp.Request synthetic(VeloHttp.Method method,
+                                              String uri,
+                                              Map<String, String> parms,
+                                              JSONObject body) {
+        return new VeloHttp.Request(method, uri,
+                parms == null ? new LinkedHashMap<>() : parms,
+                new LinkedHashMap<>(),
+                body == null ? new byte[0]
+                        : body.toString().getBytes(StandardCharsets.UTF_8),
+                "mcp");
+    }
+
+    private static Map<String, String> parms(Object... keyValues) {
+        Map<String, String> map = new LinkedHashMap<>();
+        for (int i = 0; i + 1 < keyValues.length; i += 2) {
+            if (keyValues[i + 1] != null) {
+                map.put(String.valueOf(keyValues[i]),
+                        String.valueOf(keyValues[i + 1]));
+            }
+        }
+        return map;
+    }
+
+    /**
+     * Calls one contract endpoint in-process and returns its JSON, or
+     * null with error[0] = verbatim endpoint/Telegram error.
+     */
+    private static JSONObject phoneApi(VeloHttp.Method method, String uri,
+                                       Map<String, String> parms,
+                                       JSONObject body, String[] error)
+            throws Exception {
+        VeloHttp.Response response = VeloPhoneApi.handle(
+                synthetic(method, uri, parms, body));
+        if (response == null) {
+            error[0] = "internal: no contract route for " + uri;
+            return null;
+        }
+        String text = new String(response.body, StandardCharsets.UTF_8);
+        JSONObject parsed;
+        try {
+            parsed = new JSONObject(text);
+        } catch (Exception e) {
+            error[0] = "contract endpoint " + uri + " returned HTTP "
+                    + response.status + " with a non-JSON body";
+            return null;
+        }
+        if (response.status >= 400 || !parsed.optBoolean("ok", false)) {
+            error[0] = parsed.optString("error",
+                    "HTTP " + response.status + " from " + uri);
+            return null;
+        }
+        return parsed;
+    }
+
+    private static JSONObject contractResult(String name, JSONObject args,
+                                             int account) throws Exception {
+        String[] error = new String[1];
+        JSONObject out;
+        switch (name) {
+            case "velo_status": {
+                out = new JSONObject();
+                out.put("ok", true);
+                String version = "";
+                try {
+                    version = ApplicationLoader.applicationContext
+                            .getPackageManager().getPackageInfo(
+                                    ApplicationLoader.applicationContext
+                                            .getPackageName(), 0).versionName;
+                } catch (Throwable ignored) {
+                }
+                out.put("version", version == null ? "" : version);
+                out.put("mcp_port", VeloAiConfig.MCP_PORT);
+                out.put("tools", definitions().length());
+                out.put("selected_account", UserConfig.selectedAccount);
+                int loggedIn = 0;
+                for (int a = 0; a < UserConfig.MAX_ACCOUNT_COUNT; a++) {
+                    if (UserConfig.getInstance(a).isClientActivated()) {
+                        loggedIn++;
+                    }
+                }
+                out.put("logged_in_accounts", loggedIn);
+                out.put("changes_seq", VeloWebEvents.currentSeq());
+                out.put("server_time_ms", System.currentTimeMillis());
+                out.put("note", "account params are stateless per request "
+                        + "and never switch the phone's selected account; "
+                        + "dialog ids: user +id, group -chat_id, channel "
+                        + "-channel_id");
+                return resultToMcp(out.toString());
+            }
+            case "get_me":
+                out = phoneApi(VeloHttp.Method.GET, "/api/tg/me",
+                        parms("account", account), null, error);
+                break;
+            case "get_dialogs_page": {
+                Map<String, String> p = parms("account", account,
+                        "limit", clampInt(args.optInt("limit", 50), 1, 100));
+                if (args.has("offset_date")) {
+                    p.put("offset_date",
+                            String.valueOf(args.optInt("offset_date", 0)));
+                }
+                if (args.has("offset_id")) {
+                    p.put("offset_id",
+                            String.valueOf(args.optInt("offset_id", 0)));
+                }
+                if (args.has("offset_peer")) {
+                    p.put("offset_peer", String.valueOf(normalizeDialogId(
+                            args.optLong("offset_peer", 0))));
+                }
+                if (args.has("folder_id")) {
+                    p.put("folder",
+                            String.valueOf(args.optInt("folder_id", 0)));
+                }
+                if (args.optBoolean("archived", false)) {
+                    p.put("archived", "1");
+                }
+                out = phoneApi(VeloHttp.Method.GET, "/api/tg/dialogs",
+                        p, null, error);
+                break;
+            }
+            case "read_history": {
+                long chatId = resolveChatId(name, args, account, error);
+                if (chatId == 0) {
+                    return errorResult(error[0], "safety_refused");
+                }
+                int limit = clampInt(args.optInt("limit", 50), 1, 100);
+                int offsetId = args.optInt("offset_id",
+                        args.optInt("before_id", 0));
+                out = phoneApi(VeloHttp.Method.GET, "/api/tg/history",
+                        parms("account", account, "chat", chatId,
+                                "limit", limit, "offset_id", offsetId),
+                        null, error);
+                if (out != null) {
+                    JSONArray messages = out.optJSONArray("messages");
+                    int oldest = 0;
+                    if (messages != null) {
+                        for (int i = 0; i < messages.length(); i++) {
+                            int id = messages.optJSONObject(i) == null ? 0
+                                    : messages.optJSONObject(i)
+                                            .optInt("id", 0);
+                            if (id > 0 && (oldest == 0 || id < oldest)) {
+                                oldest = id;
+                            }
+                        }
+                    }
+                    boolean hasMore = messages != null
+                            && messages.length() >= limit && oldest > 1
+                            && (offsetId == 0 || oldest < offsetId);
+                    out.put("chat_id", chatId);
+                    out.put("oldest_id", oldest);
+                    out.put("next_offset_id", hasMore ? oldest : 0);
+                    out.put("has_more", hasMore);
+                    if (hasMore) {
+                        out.put("pagination_note", "older messages exist: "
+                                + "call read_history again with offset_id="
+                                + oldest + " (repeat until has_more=false "
+                                + "to reach the first message)");
+                    }
+                }
+                break;
+            }
+            case "get_message": {
+                long chatId = resolveChatId(name, args, account, error);
+                if (chatId == 0) {
+                    return errorResult(error[0], "safety_refused");
+                }
+                int messageId = args.optInt("message_id", 0);
+                if (messageId == 0) {
+                    return errorResult(name + ": message_id is required",
+                            "invalid_arguments");
+                }
+                out = phoneApi(VeloHttp.Method.GET, "/api/tg/message",
+                        parms("account", account, "chat", chatId,
+                                "message_id", messageId), null, error);
+                break;
+            }
+            case "get_messages_by_id": {
+                long chatId = resolveChatId(name, args, account, error);
+                if (chatId == 0) {
+                    return errorResult(error[0], "safety_refused");
+                }
+                JSONArray ids = args.optJSONArray("message_ids");
+                if (ids == null || ids.length() == 0) {
+                    return errorResult(name + ": message_ids (1..100) is "
+                            + "required", "invalid_arguments");
+                }
+                JSONObject body = new JSONObject();
+                body.put("account", account);
+                body.put("chat", chatId);
+                body.put("ids", ids);
+                out = phoneApi(VeloHttp.Method.POST,
+                        "/api/tg/messages_by_id", null, body, error);
+                break;
+            }
+            case "get_peer": {
+                long chatId = resolveChatId(name, args, account, error);
+                if (chatId == 0) {
+                    return errorResult(error[0], "safety_refused");
+                }
+                out = phoneApi(VeloHttp.Method.GET, "/api/tg/peer",
+                        parms("account", account, "id", chatId),
+                        null, error);
+                break;
+            }
+            case "search_peers": {
+                String query = args.optString("query", "").trim();
+                if (query.isEmpty()) {
+                    return errorResult(name + ": query is required",
+                            "invalid_arguments");
+                }
+                out = phoneApi(VeloHttp.Method.GET, "/api/tg/search",
+                        parms("account", account, "q", query), null, error);
+                break;
+            }
+            case "search_messages_page": {
+                String query = args.optString("query", "");
+                if (query.trim().isEmpty()) {
+                    return errorResult(name + ": query is required",
+                            "invalid_arguments");
+                }
+                Map<String, String> p = parms("account", account,
+                        "q", query,
+                        "limit", clampInt(args.optInt("limit", 50), 1, 100),
+                        "offset_id", args.optInt("offset_id", 0));
+                if (args.has("chat_id") || args.has("chat")) {
+                    long chatId = resolveChatId(name, args, account, error);
+                    if (chatId == 0) {
+                        return errorResult(error[0], "safety_refused");
+                    }
+                    p.put("chat", String.valueOf(chatId));
+                }
+                out = phoneApi(VeloHttp.Method.GET,
+                        "/api/tg/search_messages", p, null, error);
+                if (out != null) {
+                    JSONArray messages = out.optJSONArray("messages");
+                    int next = out.optInt("next_offset_id", 0);
+                    boolean hasMore = messages != null
+                            && messages.length() >= clampInt(
+                                    args.optInt("limit", 50), 1, 100)
+                            && next > 0;
+                    out.put("has_more", hasMore);
+                    if (!hasMore) {
+                        out.put("next_offset_id", 0);
+                    }
+                }
+                break;
+            }
+            case "pin_message": {
+                long chatId = resolveChatId(name, args, account, error);
+                if (chatId == 0) {
+                    return errorResult(error[0], "safety_refused");
+                }
+                if (!args.has("pinned") || args.optInt("message_id", 0) == 0) {
+                    return errorResult(name + ": message_id and pinned "
+                            + "(true/false) are required",
+                            "invalid_arguments");
+                }
+                JSONObject body = new JSONObject();
+                body.put("account", account);
+                body.put("chat", chatId);
+                body.put("message_id", args.optInt("message_id", 0));
+                body.put("unpin", !args.optBoolean("pinned", true));
+                out = phoneApi(VeloHttp.Method.POST, "/api/tg/pin",
+                        null, body, error);
+                break;
+            }
+            case "vote_poll": {
+                long chatId = resolveChatId(name, args, account, error);
+                if (chatId == 0) {
+                    return errorResult(error[0], "safety_refused");
+                }
+                if (args.optInt("message_id", 0) == 0) {
+                    return errorResult(name + ": message_id is required",
+                            "invalid_arguments");
+                }
+                JSONArray options = args.optJSONArray("options");
+                boolean retract = args.optBoolean("retract", false);
+                if (!retract && (options == null || options.length() == 0)) {
+                    return errorResult(name + ": options is required "
+                            + "(or retract=true to remove your vote)",
+                            "invalid_arguments");
+                }
+                JSONObject body = new JSONObject();
+                body.put("account", account);
+                body.put("chat", chatId);
+                body.put("message_id", args.optInt("message_id", 0));
+                body.put("options", retract ? new JSONArray() : options);
+                out = phoneApi(VeloHttp.Method.POST, "/api/tg/vote",
+                        null, body, error);
+                break;
+            }
+            case "send_typing": {
+                long chatId = resolveChatId(name, args, account, error);
+                if (chatId == 0) {
+                    return errorResult(error[0], "safety_refused");
+                }
+                String action = args.optString("action", "typing");
+                switch (action) {
+                    case "typing":
+                    case "cancel":
+                    case "record_audio":
+                    case "upload_photo":
+                    case "upload_video":
+                    case "upload_document":
+                    case "choose_sticker":
+                        break;
+                    default:
+                        return errorResult(name + ": unknown action \""
+                                + action + "\" (typing|cancel|record_audio|"
+                                + "upload_photo|upload_video|"
+                                + "upload_document|choose_sticker)",
+                                "invalid_arguments");
+                }
+                JSONObject body = new JSONObject();
+                body.put("account", account);
+                body.put("chat", chatId);
+                body.put("action", action);
+                out = phoneApi(VeloHttp.Method.POST, "/api/tg/typing",
+                        null, body, error);
+                break;
+            }
+            case "get_draft": {
+                long chatId = resolveChatId(name, args, account, error);
+                if (chatId == 0) {
+                    return errorResult(error[0], "safety_refused");
+                }
+                out = phoneApi(VeloHttp.Method.GET, "/api/tg/draft",
+                        parms("account", account, "chat", chatId),
+                        null, error);
+                break;
+            }
+            case "set_draft": {
+                long chatId = resolveChatId(name, args, account, error);
+                if (chatId == 0) {
+                    return errorResult(error[0], "safety_refused");
+                }
+                if (!args.has("text")) {
+                    return errorResult(name + ": text is required (empty "
+                            + "string clears the draft)",
+                            "invalid_arguments");
+                }
+                JSONObject body = new JSONObject();
+                body.put("account", account);
+                body.put("chat", chatId);
+                body.put("text", args.optString("text", ""));
+                out = phoneApi(VeloHttp.Method.POST, "/api/tg/draft",
+                        null, body, error);
+                break;
+            }
+            case "set_dialog_flags": {
+                long chatId = resolveChatId(name, args, account, error);
+                if (chatId == 0) {
+                    return errorResult(error[0], "safety_refused");
+                }
+                if (!args.has("pinned") && !args.has("archived")
+                        && !args.has("muted") && !args.has("unread_mark")) {
+                    return errorResult(name + ": pass at least one of "
+                            + "pinned/archived/muted/unread_mark",
+                            "invalid_arguments");
+                }
+                JSONObject body = new JSONObject();
+                body.put("account", account);
+                body.put("chat", chatId);
+                for (String flag : new String[]{"pinned", "archived",
+                        "muted", "unread_mark"}) {
+                    if (args.has(flag)) {
+                        body.put(flag, args.optBoolean(flag, false));
+                    }
+                }
+                out = phoneApi(VeloHttp.Method.POST,
+                        "/api/tg/dialog_flags", null, body, error);
+                break;
+            }
+            case "list_folders":
+                out = phoneApi(VeloHttp.Method.GET, "/api/tg/folders",
+                        parms("account", account), null, error);
+                break;
+            case "edit_folder": {
+                int folderId = args.optInt("folder_id", 0);
+                if (folderId > 0 && !args.optBoolean("confirm", false)) {
+                    return errorResult(name + " refused: confirm=true is "
+                            + "required when editing an existing folder "
+                            + "(chat_ids replaces its full membership)",
+                            "safety_refused");
+                }
+                if (folderId == 0
+                        && args.optString("title", "").trim().isEmpty()) {
+                    return errorResult(name + ": title is required when "
+                            + "creating a folder (no folder_id)",
+                            "invalid_arguments");
+                }
+                JSONObject body = new JSONObject();
+                body.put("account", account);
+                if (folderId > 0) {
+                    body.put("id", folderId);
+                }
+                if (args.has("title")) {
+                    body.put("title", args.optString("title", ""));
+                }
+                JSONArray chatIds = args.optJSONArray("chat_ids");
+                if (chatIds != null) {
+                    JSONArray normalized = new JSONArray();
+                    for (int i = 0; i < chatIds.length(); i++) {
+                        normalized.put(normalizeDialogId(
+                                chatIds.optLong(i, 0)));
+                    }
+                    body.put("chat_ids", normalized);
+                }
+                out = phoneApi(VeloHttp.Method.POST, "/api/tg/folder_edit",
+                        null, body, error);
+                break;
+            }
+            case "delete_folder": {
+                if (args.optInt("folder_id", 0) == 0) {
+                    return errorResult(name + ": folder_id is required",
+                            "invalid_arguments");
+                }
+                if (!args.optBoolean("confirm", false)) {
+                    return errorResult(name + " refused: confirm=true is "
+                            + "required for this destructive action",
+                            "safety_refused");
+                }
+                JSONObject body = new JSONObject();
+                body.put("account", account);
+                body.put("id", args.optInt("folder_id", 0));
+                out = phoneApi(VeloHttp.Method.POST,
+                        "/api/tg/folder_delete", null, body, error);
+                break;
+            }
+            case "reorder_folders": {
+                JSONArray ids = args.optJSONArray("folder_ids");
+                if (ids == null || ids.length() == 0) {
+                    return errorResult(name + ": folder_ids is required",
+                            "invalid_arguments");
+                }
+                JSONObject body = new JSONObject();
+                body.put("account", account);
+                body.put("ids", ids);
+                out = phoneApi(VeloHttp.Method.POST,
+                        "/api/tg/folders_order", null, body, error);
+                break;
+            }
+            case "search_stickers": {
+                String query = args.optString("query", "").trim();
+                if (query.isEmpty()) {
+                    return errorResult(name + ": query is required (use "
+                            + "list_recent_stickers for recent stickers)",
+                            "invalid_arguments");
+                }
+                out = phoneApi(VeloHttp.Method.GET, "/api/tg/stickers",
+                        parms("account", account, "q", query, "limit",
+                                clampInt(args.optInt("limit", 24), 1, 50)),
+                        null, error);
+                break;
+            }
+            case "send_media":
+                return sendMediaResult(args, account);
+            case "get_message_media":
+                return messageMediaResult(args, account);
+            case "get_peer_avatar":
+                return peerAvatarResult(args, account);
+            case "wait_changes": {
+                Map<String, String> p = parms("account", account);
+                if (args.has("since")) {
+                    p.put("since", String.valueOf(
+                            args.optLong("since", -1)));
+                    p.put("wait", String.valueOf(clampLong(
+                            args.optLong("wait_ms", 20000), 0, 25000)));
+                }
+                if (args.has("chat_id")) {
+                    p.put("dialog", String.valueOf(normalizeDialogId(
+                            args.optLong("chat_id", 0))));
+                }
+                out = phoneApi(VeloHttp.Method.GET, "/api/tg/changes",
+                        p, null, error);
+                if (out != null) {
+                    out.put("next_since", out.optLong("seq", 0));
+                }
+                break;
+            }
+            default:
+                return errorResult("unknown tool: " + name,
+                        "unknown_tool");
+        }
+        if (out == null) {
+            return errorResult(error[0] == null ? name + " failed"
+                    : error[0], "telegram_error");
+        }
+        return resultToMcp(out.toString());
+    }
+
+    private static JSONObject sendMediaResult(JSONObject args, int account)
+            throws Exception {
+        String safety = explicitTargetError("send_media", args, "chat",
+                account);
+        if (safety != null) {
+            return errorResult(safety, "safety_refused");
+        }
+        normalizeChatArg(args, "chat");
+        String decodeError = materializeUpload(args, "file.bin");
+        if (decodeError != null) {
+            return errorResult(decodeError, "invalid_arguments");
+        }
+        String fileName = args.optString("file_name", "").toLowerCase(
+                Locale.US);
+        String mime = args.optString("mime_type", "").toLowerCase(
+                Locale.US);
+        boolean image = mime.equals("image/jpeg") || mime.equals("image/png")
+                || fileName.endsWith(".jpg") || fileName.endsWith(".jpeg")
+                || fileName.endsWith(".png");
+        boolean asPhoto = image && !args.optBoolean("as_document", false);
+        JSONObject sub = new JSONObject();
+        sub.put("chat", args.optString("chat", ""));
+        sub.put("path", args.optString("path", ""));
+        if (args.has("caption")) {
+            sub.put("caption", args.optString("caption", ""));
+        }
+        if (args.has("reply_to")) {
+            sub.put("reply_to", args.optInt("reply_to", 0));
+        }
+        if (args.has("allow_paid_stars")) {
+            sub.put("allow_paid_stars",
+                    args.optBoolean("allow_paid_stars", false));
+        }
+        sub.put("account", account);
+        JSONObject parsed = runInternalJson(
+                asPhoto ? "send_photo" : "send_file", sub, account);
+        parsed.put("sent_as", asPhoto ? "photo" : "document");
+        return resultToMcp(parsed.toString());
+    }
+
+    /**
+     * Media bytes go ONLY to this MCP caller as content blocks. There is
+     * deliberately no parameter or code path that sends them to a chat.
+     */
+    private static JSONObject messageMediaResult(JSONObject args,
+                                                 int account)
+            throws Exception {
+        String[] error = new String[1];
+        long chatId = resolveChatId("get_message_media", args, account,
+                error);
+        if (chatId == 0) {
+            return errorResult(error[0], "safety_refused");
+        }
+        int messageId = args.optInt("message_id", 0);
+        if (messageId == 0) {
+            return errorResult("get_message_media: message_id is required",
+                    "invalid_arguments");
+        }
+        long maxBytes = clampLong(args.optLong("max_bytes", 8388608L),
+                1024, 33554432L);
+        long waitMs = clampLong(args.optLong("wait_ms", 45000), 1000, 90000);
+        Map<String, String> p = parms("account", account, "chat", chatId,
+                "message_id", messageId, "download", "1");
+        if (args.optBoolean("thumb", false)) {
+            p.put("thumb", "1");
+        }
+        if (args.optBoolean("only_if_downloaded", false)) {
+            p.put("peek", "1");
+        }
+        VeloHttp.Response response = VeloWebApi.handleMediaForMcp(
+                synthetic(VeloHttp.Method.GET, "/api/tg/media", p, null));
+        if (response.status == 202) {
+            // peek: not downloaded yet, nothing was started.
+            JSONObject info = new JSONObject(new String(response.body,
+                    StandardCharsets.UTF_8));
+            info.put("ok", true);
+            info.put("downloaded", false);
+            info.put("chat_id", chatId);
+            info.put("message_id", messageId);
+            info.put("note", "file is not complete on the phone and "
+                    + "only_if_downloaded=true, so no download was "
+                    + "started; call again without only_if_downloaded "
+                    + "to download it");
+            return resultToMcp(info.toString());
+        }
+        if (response.status >= 400) {
+            return errorResult(mediaErrorText(response), "telegram_error");
+        }
+        String mime = response.mime == null ? "application/octet-stream"
+                : response.mime;
+        String fileName = fileNameFromDisposition(
+                response.headers.get("Content-Disposition"),
+                "file_" + messageId);
+        long known = response.streamLength > 0 ? response.streamLength
+                : (response.body == null ? 0 : response.body.length);
+        if (known > maxBytes) {
+            closeQuietly(response.stream);
+            return errorResult("get_message_media: file is " + known
+                    + " bytes (" + mime + ", " + fileName + "), over "
+                    + "max_bytes=" + maxBytes + ". Retry with a larger "
+                    + "max_bytes (max 33554432) or thumb=true. The "
+                    + "download continues on the phone in the background.",
+                    "too_large");
+        }
+        byte[] bytes = readBounded(response, maxBytes, waitMs);
+        if (bytes == null) {
+            return errorResult("get_message_media: download did not "
+                    + "finish within wait_ms=" + waitMs + " (or exceeded "
+                    + "max_bytes=" + maxBytes + "). The file keeps "
+                    + "downloading on the phone; retry, or check with "
+                    + "only_if_downloaded=true.", "timeout");
+        }
+        JSONObject meta = new JSONObject();
+        meta.put("ok", true);
+        meta.put("downloaded", true);
+        meta.put("chat_id", chatId);
+        meta.put("message_id", messageId);
+        meta.put("mime", mime);
+        meta.put("file_name", fileName);
+        meta.put("bytes", bytes.length);
+        meta.put("delivered_to", "MCP caller only");
+        meta.put("note", "attached as a content block; NOT sent to any "
+                + "Telegram chat");
+        JSONObject result = new JSONObject();
+        JSONArray content = new JSONArray();
+        content.put(textBlock(meta.toString()));
+        String data = Base64.encodeToString(bytes, Base64.NO_WRAP);
+        if (mime.startsWith("image/")) {
+            JSONObject block = new JSONObject();
+            block.put("type", "image");
+            block.put("data", data);
+            block.put("mimeType", mime);
+            content.put(block);
+        } else if (mime.startsWith("audio/")) {
+            JSONObject block = new JSONObject();
+            block.put("type", "audio");
+            block.put("data", data);
+            block.put("mimeType", mime);
+            content.put(block);
+        } else {
+            JSONObject resource = new JSONObject();
+            resource.put("uri", "velogram://media/" + account + "/"
+                    + chatId + "/" + messageId + "/" + fileName);
+            resource.put("mimeType", mime);
+            resource.put("blob", data);
+            JSONObject block = new JSONObject();
+            block.put("type", "resource");
+            block.put("resource", resource);
+            content.put(block);
+        }
+        result.put("content", content);
+        result.put("isError", false);
+        result.put("structuredContent", meta);
+        return result;
+    }
+
+    private static JSONObject peerAvatarResult(JSONObject args, int account)
+            throws Exception {
+        String[] error = new String[1];
+        long chatId = resolveChatId("get_peer_avatar", args, account,
+                error);
+        if (chatId == 0) {
+            return errorResult(error[0], "safety_refused");
+        }
+        VeloHttp.Response response = VeloWebApi.handleMediaForMcp(synthetic(
+                VeloHttp.Method.GET, "/api/tg/avatar",
+                parms("account", account, "id", chatId), null));
+        if (response.status >= 400) {
+            return errorResult(mediaErrorText(response), "telegram_error");
+        }
+        byte[] bytes = readBounded(response, 8388608L, 15000);
+        // The web route answers a 1x1 transparent PNG when there is no
+        // photo (yet); over MCP that must be an honest error instead.
+        if (bytes == null || bytes.length < 200) {
+            return errorResult("get_peer_avatar: peer " + chatId + " has "
+                    + "no profile photo, or it is not downloaded on the "
+                    + "phone yet (retry in a few seconds)",
+                    "telegram_error");
+        }
+        JSONObject meta = new JSONObject();
+        meta.put("ok", true);
+        meta.put("chat_id", chatId);
+        meta.put("bytes", bytes.length);
+        meta.put("delivered_to", "MCP caller only");
+        JSONObject result = new JSONObject();
+        JSONArray content = new JSONArray();
+        content.put(textBlock(meta.toString()));
+        content.put(imageBlock(bytes));
+        result.put("content", content);
+        result.put("isError", false);
+        result.put("structuredContent", meta);
+        return result;
+    }
+
+    private static String mediaErrorText(VeloHttp.Response response) {
+        try {
+            String text = response.body == null ? ""
+                    : new String(response.body, StandardCharsets.UTF_8);
+            JSONObject parsed = new JSONObject(text);
+            String message = parsed.optString("error", "");
+            if (!message.isEmpty()) {
+                return message;
+            }
+        } catch (Exception ignored) {
+        }
+        return "media request failed with HTTP " + response.status;
+    }
+
+    private static String fileNameFromDisposition(String disposition,
+                                                  String fallback) {
+        if (disposition != null) {
+            int start = disposition.indexOf("filename=\"");
+            if (start >= 0) {
+                int end = disposition.indexOf('"', start + 10);
+                if (end > start + 10) {
+                    return disposition.substring(start + 10, end);
+                }
+            }
+        }
+        return fallback;
+    }
+
+    private static void closeQuietly(InputStream stream) {
+        if (stream != null) {
+            try {
+                stream.close();
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    /**
+     * Reads a media response body/stream with a hard byte cap and a
+     * deadline. Returns null on cap/deadline (caller reports honestly);
+     * an already-downloaded file is a plain file stream and returns
+     * immediately.
+     */
+    private static byte[] readBounded(VeloHttp.Response response,
+                                      long maxBytes, long waitMs)
+            throws Exception {
+        if (response.stream == null) {
+            byte[] body = response.body == null ? new byte[0]
+                    : response.body;
+            return body.length > maxBytes ? null : body;
+        }
+        long deadline = System.currentTimeMillis() + waitMs;
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        byte[] buffer = new byte[64 * 1024];
+        try {
+            int n;
+            while ((n = response.stream.read(buffer)) >= 0) {
+                if (n == 0) {
+                    continue;
+                }
+                out.write(buffer, 0, n);
+                if (out.size() > maxBytes) {
+                    return null;
+                }
+                if (System.currentTimeMillis() > deadline
+                        && (response.streamLength <= 0
+                                || out.size() < response.streamLength)) {
+                    return null;
+                }
+            }
+        } finally {
+            closeQuietly(response.stream);
+        }
+        if (response.streamLength > 0
+                && out.size() < response.streamLength) {
+            return null;
+        }
+        return out.toByteArray();
     }
 
     /** Maps MCP tool names to the existing VeloAiTools names. */
@@ -835,19 +2027,32 @@ public class VeloMcpTools {
             throws Exception {
         if (!args.has("data_base64")
                 || args.optString("data_base64", "").trim().isEmpty()) {
-            if (args.optString("path", "").trim().isEmpty()) {
+            String path = args.optString("path", "").trim();
+            if (path.isEmpty()) {
                 return "no file given: provide path (on the phone) or "
                         + "data_base64 with file_name";
+            }
+            if (!new File(path).isFile()) {
+                return "path does not exist on the phone: " + path;
             }
             return null;
         }
         String raw = args.optString("data_base64", "")
                 .replaceAll("\\s", "");
+        if (raw.length() > (MAX_UPLOAD_BYTES / 3 + 2) * 4) {
+            return "data_base64 is over the 32 MiB decoded limit; put "
+                    + "the file on the phone and pass path instead";
+        }
         byte[] bytes;
         try {
             bytes = Base64.decode(raw, Base64.NO_WRAP);
         } catch (IllegalArgumentException e) {
             return "data_base64 is not valid base64: " + e.getMessage();
+        }
+        if (bytes.length > MAX_UPLOAD_BYTES) {
+            return "decoded file is " + bytes.length + " bytes, over "
+                    + "the 32 MiB data_base64 limit; put the file on "
+                    + "the phone and pass path instead";
         }
         String name = args.optString("file_name", defaultName);
         name = name.replaceAll("[^A-Za-z0-9._-]", "_");
@@ -1030,10 +2235,23 @@ public class VeloMcpTools {
     }
 
     private static JSONObject errorResult(String message) {
+        return errorResult(message, null);
+    }
+
+    /**
+     * Structured error: {ok:false, error:"<verbatim message>",
+     * code: unknown_tool|invalid_arguments|safety_refused|
+     * telegram_error|too_large|timeout}. Telegram's own error text is
+     * passed through verbatim in "error".
+     */
+    private static JSONObject errorResult(String message, String code) {
         try {
             JSONObject text = new JSONObject();
             text.put("ok", false);
             text.put("error", message == null ? "failed" : message);
+            if (code != null) {
+                text.put("code", code);
+            }
             JSONObject result = new JSONObject();
             JSONArray content = new JSONArray();
             JSONObject block = new JSONObject();

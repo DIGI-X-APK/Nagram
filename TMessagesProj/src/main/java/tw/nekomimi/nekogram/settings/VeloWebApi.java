@@ -418,6 +418,32 @@ public class VeloWebApi {
         return response;
     }
 
+    /**
+     * velo34 MCP entry: media/avatar bytes for the MCP caller only.
+     * Same serving code as the web routes (already-downloaded copy
+     * first, progressive download otherwise); there is no send path.
+     */
+    public static VeloHttp.Response handleMediaForMcp(
+            VeloHttp.Request session) {
+        try {
+            if ("/api/tg/avatar".equals(session.getUri())) {
+                return avatarResponse(session);
+            }
+            return mediaResponse(session);
+        } catch (Throwable e) {
+            FileLog.e(e);
+            try {
+                return errorResponse(VeloHttp.Status.INTERNAL_ERROR,
+                        e.getMessage() == null ? "media failed"
+                                : e.getMessage());
+            } catch (Throwable ignored) {
+                return VeloHttp.Response.newFixedLengthResponse(
+                        VeloHttp.Status.INTERNAL_ERROR, "text/plain",
+                        "error");
+            }
+        }
+    }
+
     private static final int MEDIA_SLOT_COUNT = 4;
     private static final java.util.concurrent.Semaphore MEDIA_SLOTS =
             new java.util.concurrent.Semaphore(MEDIA_SLOT_COUNT);
@@ -561,6 +587,17 @@ public class VeloWebApi {
             // Already on the phone: served from that exact copy, with
             // ETag + Range. No Telegram re-download, ever.
             return fileResponse(session, file, mime, disposition);
+        }
+        if ("1".equals(parms.get("peek"))) {
+            // velo34 MCP only_if_downloaded: report state, start nothing.
+            JSONObject info = new JSONObject();
+            info.put("ok", true);
+            info.put("downloaded", false);
+            info.put("expected_size", expected);
+            info.put("on_disk_bytes", file.isFile() ? file.length() : 0);
+            info.put("file_name", fileName);
+            info.put("mime", mime);
+            return VeloHttp.Response.json(VeloHttp.Status.ACCEPTED, info);
         }
         // Not complete yet: ask the loader once (high priority: the user
         // is looking at it) and stream the file while it grows, so the

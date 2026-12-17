@@ -53,7 +53,6 @@ import java.util.concurrent.TimeoutException;
 public class VeloMcpServer {
 
     private static final int MAX_BODY_BYTES = 128 * 1024 * 1024;
-    private static final long TOOL_TIMEOUT_SECONDS = 150;
 
     private static volatile VeloMcpServer instance;
     private static volatile boolean running;
@@ -325,6 +324,22 @@ public class VeloMcpServer {
                     serverInfo.put("name", "velogram");
                     serverInfo.put("version", appVersion());
                     result.put("serverInfo", serverInfo);
+                    result.put("instructions",
+                            "VeloGram on the user's phone. Start with "
+                            + "velo_status, then list_accounts. The "
+                            + "account parameter is stateless per call "
+                            + "and never switches the phone's selected "
+                            + "account. Dialog ids are phone-side: user "
+                            + "+id, basic group -chat_id, channel/"
+                            + "supergroup -channel_id. Sends always need "
+                            + "an explicit chat target; destructive tools "
+                            + "need confirm=true; there are no logout/"
+                            + "delete-account tools. Media and screenshots "
+                            + "return only to you, never to a chat. Watch "
+                            + "for new messages with wait_changes (seq "
+                            + "cursor) instead of polling. Errors are "
+                            + "{ok:false,error,code} with Telegram's "
+                            + "verbatim error text.");
                     return jsonResponse(VeloHttp.Status.OK,
                             rpcResult(id, result), sessionId);
                 }
@@ -342,6 +357,19 @@ public class VeloMcpServer {
                     final JSONObject toolArgs = params.optJSONObject("arguments");
                     final JSONObject callArgs = toolArgs == null
                             ? new JSONObject() : toolArgs;
+                    // velo34: long-poll/media/status run on this MCP
+                    // lane thread instead of the single tool thread, so
+                    // a 25 s wait_changes or a slow media download never
+                    // blocks every other tool call. Their waits are
+                    // bounded inside the tools themselves.
+                    if ("wait_changes".equals(toolName)
+                            || "get_message_media".equals(toolName)
+                            || "get_peer_avatar".equals(toolName)
+                            || "velo_status".equals(toolName)) {
+                        return jsonResponse(VeloHttp.Status.OK,
+                                rpcResult(id, VeloMcpTools.callTool(
+                                        toolName, callArgs)), sessionId);
+                    }
                     Callable<JSONObject> task = new Callable<JSONObject>() {
                         @Override
                         public JSONObject call() {
@@ -350,14 +378,22 @@ public class VeloMcpServer {
                     };
                     Future<JSONObject> future = toolExecutor.submit(task);
                     JSONObject toolResult;
+                    // velo34: bounded per-tool timeout (reads 45 s,
+                    // sends 90 s, media/long-poll follow their wait
+                    // parameter); nothing hangs for two minutes.
+                    long timeoutSeconds =
+                            VeloMcpTools.timeoutSeconds(toolName, callArgs);
                     try {
-                        toolResult = future.get(TOOL_TIMEOUT_SECONDS,
+                        toolResult = future.get(timeoutSeconds,
                                 TimeUnit.SECONDS);
                     } catch (TimeoutException e) {
                         future.cancel(true);
                         toolResult = toolErrorResult("tool \"" + toolName
-                                + "\" timed out after "
-                                + TOOL_TIMEOUT_SECONDS + " seconds");
+                                + "\" timed out after " + timeoutSeconds
+                                + " seconds. The action may still complete "
+                                + "on the phone: verify with a read tool "
+                                + "before retrying a send, to avoid "
+                                + "duplicates.", "timeout");
                     } catch (ExecutionException e) {
                         Throwable cause = e.getCause() == null ? e : e.getCause();
                         toolResult = toolErrorResult("tool \"" + toolName
@@ -414,7 +450,7 @@ public class VeloMcpServer {
                             ApplicationLoader.applicationContext.getPackageName(),
                             0).versionName;
         } catch (Throwable e) {
-            return "13.3.1-velo27";
+            return "13.3.1-velo34";
         }
     }
 
@@ -450,10 +486,19 @@ public class VeloMcpServer {
         return root;
     }
 
-    private static JSONObject toolErrorResult(String message) throws Exception {
+    private static JSONObject toolErrorResult(String message)
+            throws Exception {
+        return toolErrorResult(message, null);
+    }
+
+    private static JSONObject toolErrorResult(String message, String code)
+            throws Exception {
         JSONObject text = new JSONObject();
         text.put("ok", false);
         text.put("error", message);
+        if (code != null) {
+            text.put("code", code);
+        }
         JSONObject block = new JSONObject();
         block.put("type", "text");
         block.put("text", text.toString());
