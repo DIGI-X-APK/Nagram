@@ -474,9 +474,15 @@ public class VeloWebApi {
         }
         TLRPC.Message message = VeloAiTools.loadMessageForWeb(
                 account, chatId, messageId);
-        if (message == null || message.media == null) {
-            return errorResponse(VeloHttp.Status.NOT_FOUND,
-                    "message is not visible to this account");
+        if (message == null) {
+            return errorResponse(VeloHttp.Status.NOT_FOUND, "not_found",
+                    "message " + messageId + " is not visible to this "
+                            + "account in chat " + chatId);
+        }
+        if (message.media == null
+                || message.media instanceof TLRPC.TL_messageMediaEmpty) {
+            return errorResponse(VeloHttp.Status.NOT_FOUND, "no_media",
+                    "message " + messageId + " has no media");
         }
         TLRPC.MessageMedia media = message.media;
         // A webpage preview carries its own photo/document; bots send most
@@ -527,7 +533,7 @@ public class VeloWebApi {
                     .getClosestPhotoSizeWithSize(media.photo.sizes, 1280);
             if (best == null) {
                 return errorResponse(VeloHttp.Status.NOT_FOUND,
-                        "no photo size");
+                        "unsupported", "no photo size");
             }
             file = loader.getPathToAttach(best, true);
             expected = best.size;
@@ -543,6 +549,7 @@ public class VeloWebApi {
                                 document.thumbs, 320);
                 if (size == null) {
                     return errorResponse(VeloHttp.Status.NOT_FOUND,
+                            "unsupported",
                             "no thumbnail for this file");
                 }
                 file = loader.getPathToAttach(size, true);
@@ -567,11 +574,11 @@ public class VeloWebApi {
             }
         } else {
             return errorResponse(VeloHttp.Status.NOT_FOUND,
-                    "unsupported media kind");
+                    "unsupported", "unsupported media kind");
         }
         if (file == null) {
             return errorResponse(VeloHttp.Status.NOT_FOUND,
-                    "no file path for this media");
+                    "unsupported", "no file path for this media");
         }
         if (mime == null || mime.isEmpty()) {
             mime = sniffMime(file, "application/octet-stream");
@@ -642,6 +649,7 @@ public class VeloWebApi {
                     : (ready != null ? ready.length() : file.length());
             if (total <= 0) {
                 return errorResponse(VeloHttp.Status.ACCEPTED,
+                        "downloading",
                         "file is still downloading on the phone; retry");
             }
             VeloHttp.Response streamed = growingResponse(
@@ -699,7 +707,7 @@ public class VeloWebApi {
             raf.seek(start);
         } catch (IOException e) {
             return errorResponse(VeloHttp.Status.ACCEPTED,
-                    "file is not on disk yet; retry");
+                    "downloading", "file is not on disk yet; retry");
         }
         GrowingFileInputStream body = new GrowingFileInputStream(
                 raf, end + 1, 30000);
@@ -969,14 +977,22 @@ public class VeloWebApi {
 
     private static VeloHttp.Response errorResponse(
             VeloHttp.Status status, String message) throws Exception {
+        return errorResponse(status, null, message);
+    }
+
+    private static VeloHttp.Response errorResponse(
+            VeloHttp.Status status, String code, String message)
+            throws Exception {
         JSONObject err = new JSONObject();
         err.put("ok", false);
+        if (code != null) {
+            err.put("code", code);
+        }
         err.put("error", message);
-        byte[] bytes = err.toString().getBytes(StandardCharsets.UTF_8);
-        VeloHttp.Response response = VeloHttp.Response.newFixedLengthResponse(
-                status, "application/json",
-                new java.io.ByteArrayInputStream(bytes), bytes.length);
-        return response;
+        // velo35: JSON must live in body, not stream. The MCP in-process
+        // caller reads response.body; stream-only JSON parsed as empty
+        // ("End of input at character 0") and hid every real error.
+        return VeloHttp.Response.json(status, err);
     }
 
     private static String sniffMime(File file, String fallback) {

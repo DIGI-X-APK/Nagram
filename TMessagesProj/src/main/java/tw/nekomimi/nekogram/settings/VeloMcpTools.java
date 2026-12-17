@@ -1,5 +1,7 @@
 package tw.nekomimi.nekogram.settings;
 
+import android.content.Context;
+import android.os.PowerManager;
 import android.util.Base64;
 
 import org.json.JSONArray;
@@ -282,7 +284,8 @@ public class VeloMcpTools {
                     req("chat", "media_id")));
             tools.put(def("take_screenshot",
                     "Capture a FRESH screenshot of the phone screen and return the image ONLY to this MCP caller as an image content block. It is NEVER sent to any Telegram chat and has no send target parameter at all. With chat (exact username or dialog id) that chat is opened on screen first, then captured; without chat the current screen is captured as-is. Fails with a clear error on protected/secret screens.",
-                    props(prop("chat", "string", "optional chat to open on screen before capturing: exact username or dialog id")),
+                    props(prop("chat", "string", "optional chat to open on screen before capturing: exact username or dialog id"),
+                            prop("wake_screen", "boolean", "default false. A powered-off display renders nothing, so screenshot is black. true briefly wakes the display before capturing (lock screen may still show; never bypasses it). Result reports screen_was_off.")),
                     req()));
             tools.put(def("start_bot",
                     "Start (activate) a bot by its exact username, with an optional deep-link start_param. Server-verified.",
@@ -513,7 +516,8 @@ public class VeloMcpTools {
                     req()));
             tools.put(def("dump_screen",
                     "FULL UI CONTROL: dump every visible element of the current screen — text, content description, class, bounds [left,top,right,bottom] in screen pixels, clickable/long_clickable/scrollable/editable/enabled/selected/checked flags, and window index — including dialogs, popup menus and bottom sheets when separate-window reading works. If separate windows cannot be read on this device the result says so explicitly (all_windows_readable=false) instead of silently returning only the main window. Elements carry index i for tap/long_press. Read-only.",
-                    props(prop("max_elements", "integer", "max elements to return, default 140, max 250")),
+                    props(prop("max_elements", "integer", "max elements to return, default 140, max 250"),
+                            prop("wake_screen", "boolean", "default false. true briefly wakes a powered-off display before dumping (otherwise elements_total is 0). Never bypasses lock screen.")),
                     req()));
             tools.put(def("tap",
                     "FULL UI CONTROL: tap a UI element by visible text/content description, by element index i from dump_screen, or by screen coordinates x,y. Real touch events, so it works on any element: chat profile header, Members tab, three-dot menu, toggles/switches, sliders, checkboxes, radio buttons, tabs, search fields, media picker, settings pages, admin panels, dialog options and confirm buttons. After the tap the screen is re-read and the result reports whether it changed and what is now visible. DESTRUCTIVE elements (delete/log out/pay/leave/block and Persian equivalents) are REFUSED before dispatch for text, index AND coordinates unless confirm=true (alias allow_destructive=true).",
@@ -738,7 +742,24 @@ public class VeloMcpTools {
                 return withPreviewImages(json, images);
             }
 
+            JSONObject wakeInfo = null;
+            if ("dump_screen".equals(name)) {
+                wakeInfo = maybeWakeScreen(args);
+            }
             String resultJson = runInternal(internal, args, account);
+            if (wakeInfo != null) {
+                try {
+                    JSONObject parsed = new JSONObject(resultJson);
+                    parsed.put("screen_was_off",
+                            wakeInfo.optBoolean("screen_was_off"));
+                    parsed.put("wake_requested",
+                            wakeInfo.optBoolean("wake_requested"));
+                    parsed.put("screen_on",
+                            wakeInfo.optBoolean("screen_on"));
+                    resultJson = parsed.toString();
+                } catch (Exception ignored) {
+                }
+            }
             return resultToMcp(resultJson);
         } catch (Exception e) {
             return errorResult(e.getMessage() == null ? "tool call failed"
@@ -1535,21 +1556,25 @@ public class VeloMcpTools {
         VeloHttp.Response response = VeloWebApi.handleMediaForMcp(
                 synthetic(VeloHttp.Method.GET, "/api/tg/media", p, null));
         if (response.status == 202) {
-            // peek: not downloaded yet, nothing was started.
-            JSONObject info = new JSONObject(new String(response.body,
-                    StandardCharsets.UTF_8));
+            // Not downloaded yet (peek, or download just started).
+            JSONObject info = parseJsonBody(response);
             info.put("ok", true);
             info.put("downloaded", false);
             info.put("chat_id", chatId);
             info.put("message_id", messageId);
-            info.put("note", "file is not complete on the phone and "
-                    + "only_if_downloaded=true, so no download was "
-                    + "started; call again without only_if_downloaded "
-                    + "to download it");
+            info.put("code", "downloading");
+            info.put("note", "file is not complete on the phone yet; "
+                    + "retry in a few seconds"
+                    + (args.optBoolean("only_if_downloaded", false)
+                            ? " (only_if_downloaded=true, so no download "
+                                    + "was started; call again without it "
+                                    + "to download)"
+                            : ""));
             return resultToMcp(info.toString());
         }
         if (response.status >= 400) {
-            return errorResult(mediaErrorText(response), "telegram_error");
+            return errorResult(mediaErrorText(response),
+                    mediaErrorCode(response));
         }
         String mime = response.mime == null ? "application/octet-stream"
                 : response.mime;
@@ -1631,7 +1656,8 @@ public class VeloMcpTools {
                 VeloHttp.Method.GET, "/api/tg/avatar",
                 parms("account", account, "id", chatId), null));
         if (response.status >= 400) {
-            return errorResult(mediaErrorText(response), "telegram_error");
+            return errorResult(mediaErrorText(response),
+                    mediaErrorCode(response));
         }
         byte[] bytes = readBounded(response, 8388608L, 15000);
         // The web route answers a 1x1 transparent PNG when there is no
@@ -1657,18 +1683,54 @@ public class VeloMcpTools {
         return result;
     }
 
-    private static String mediaErrorText(VeloHttp.Response response) {
+    /** Parses a JSON response from body OR stream; empty/invalid body
+     *  yields an empty object, never a JSON parse exception. */
+    private static JSONObject parseJsonBody(VeloHttp.Response response) {
         try {
-            String text = response.body == null ? ""
-                    : new String(response.body, StandardCharsets.UTF_8);
-            JSONObject parsed = new JSONObject(text);
-            String message = parsed.optString("error", "");
-            if (!message.isEmpty()) {
-                return message;
+            byte[] bytes = response.body;
+            if ((bytes == null || bytes.length == 0)
+                    && response.stream != null) {
+                java.io.ByteArrayOutputStream out =
+                        new java.io.ByteArrayOutputStream();
+                byte[] buf = new byte[4096];
+                int n;
+                while ((n = response.stream.read(buf)) > 0
+                        && out.size() < 65536) {
+                    out.write(buf, 0, n);
+                }
+                bytes = out.toByteArray();
             }
+            if (bytes == null || bytes.length == 0) {
+                return new JSONObject();
+            }
+            return new JSONObject(new String(bytes,
+                    StandardCharsets.UTF_8));
         } catch (Exception ignored) {
+            return new JSONObject();
         }
-        return "media request failed with HTTP " + response.status;
+    }
+
+    private static String mediaErrorCode(VeloHttp.Response response) {
+        String code = parseJsonBody(response).optString("code", "");
+        if (!code.isEmpty()) {
+            return code;
+        }
+        if (response.status == 404) {
+            return "not_found";
+        }
+        if (response.status == 503) {
+            return "downloading";
+        }
+        return "telegram_error";
+    }
+
+    private static String mediaErrorText(VeloHttp.Response response) {
+        String message = parseJsonBody(response).optString("error", "");
+        if (!message.isEmpty()) {
+            return "get_message_media: " + message;
+        }
+        return "get_message_media: media request failed with HTTP "
+                + response.status;
     }
 
     private static String fileNameFromDisposition(String disposition,
@@ -1919,9 +1981,48 @@ public class VeloMcpTools {
     // Special paths: screenshot, set_profile, base64 uploads
     // ------------------------------------------------------------------
 
+    /**
+     * A powered-off display renders nothing: screenshot is black and
+     * dump_screen finds 0 elements. That cannot be faked. With
+     * wake_screen=true we briefly wake the display (WakeLock with
+     * ACQUIRE_CAUSES_WAKEUP, auto-released); the lock screen is never
+     * bypassed. Always reports the real screen state.
+     */
+    private static JSONObject maybeWakeScreen(JSONObject args)
+            throws Exception {
+        JSONObject info = new JSONObject();
+        boolean wake = args != null
+                && args.optBoolean("wake_screen", false);
+        info.put("wake_requested", wake);
+        try {
+            Context context = ApplicationLoader.applicationContext;
+            PowerManager pm = (PowerManager) context.getSystemService(
+                    Context.POWER_SERVICE);
+            boolean on = pm != null && pm.isInteractive();
+            info.put("screen_was_off", !on);
+            if (wake && !on && pm != null) {
+                PowerManager.WakeLock lock = pm.newWakeLock(
+                        PowerManager.FULL_WAKE_LOCK
+                                | PowerManager.ACQUIRE_CAUSES_WAKEUP
+                                | PowerManager.ON_AFTER_RELEASE,
+                        "VeloGram:McpWakeScreen");
+                lock.setReferenceCounted(false);
+                lock.acquire(15000);
+                Thread.sleep(900);
+                on = pm.isInteractive();
+            }
+            info.put("screen_on", on);
+        } catch (Exception e) {
+            info.put("screen_on", false);
+            info.put("wake_error", String.valueOf(e.getMessage()));
+        }
+        return info;
+    }
+
     private static JSONObject screenshotResult(int account, JSONObject args)
             throws Exception {
         String chat = args.optString("chat", "");
+        JSONObject wakeInfo = maybeWakeScreen(args);
         File shot = VeloAiTools.captureScreenshotOnly(account, chat);
         if (shot == null || !shot.isFile()) {
             return errorResult("could not capture the screen (protected "
@@ -1934,6 +2035,15 @@ public class VeloMcpTools {
         text.put("screenshot", true);
         text.put("bytes", bytes.length);
         text.put("delivered_to", "MCP caller only");
+        text.put("screen_was_off", wakeInfo.optBoolean("screen_was_off"));
+        text.put("wake_requested", wakeInfo.optBoolean("wake_requested"));
+        text.put("screen_on", wakeInfo.optBoolean("screen_on"));
+        if (wakeInfo.optBoolean("screen_was_off")
+                && !wakeInfo.optBoolean("wake_requested")) {
+            text.put("screen_note", "display was off, so this capture "
+                    + "is black; retry with wake_screen=true to briefly "
+                    + "wake it (lock screen may still show)");
+        }
         text.put("note", "the screenshot is attached as an image content "
                 + "block; it was NOT sent to any Telegram chat");
         JSONObject result = new JSONObject();
