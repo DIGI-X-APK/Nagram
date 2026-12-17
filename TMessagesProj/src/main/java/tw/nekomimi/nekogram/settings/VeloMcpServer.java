@@ -326,7 +326,9 @@ public class VeloMcpServer {
                     result.put("serverInfo", serverInfo);
                     result.put("instructions",
                             "VeloGram on the user's phone. Start with "
-                            + "velo_status, then list_accounts. The "
+                            + "velo_status, then list_accounts (used=true "
+                            + "marks Used Accounts; used_only=true "
+                            + "filters to them). The "
                             + "account parameter is stateless per call "
                             + "and never switches the phone's selected "
                             + "account. Dialog ids are phone-side: user "

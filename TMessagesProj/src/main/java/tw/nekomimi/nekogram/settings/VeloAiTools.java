@@ -119,8 +119,8 @@ public class VeloAiTools {
             JSONArray tools = new JSONArray();
             tools.put(function("get_current_account", "Which account is active now.",
                     obj(), arr()));
-            tools.put(function("list_accounts", "All logged-in accounts: index, phone, name, which one is current.",
-                    obj(), arr()));
+            tools.put(function("list_accounts", "All logged-in accounts: index, phone, name, which one is current, used (true for Used Accounts; used_only=true filters to them).",
+                    obj(prop("used_only", "boolean", "true for only Used Accounts")), arr()));
             tools.put(function("switch_account", "Switch to another logged-in account.",
                     obj(prop("account", "integer", "account index number from list_accounts"),
                         prop("phone", "string", "phone number with country code, no + and no spaces")),
@@ -433,7 +433,7 @@ public class VeloAiTools {
                 case "get_current_account":
                     return getCurrentAccount();
                 case "list_accounts":
-                    return listAccounts();
+                    return listAccounts(args);
                 case "switch_account":
                     return switchAccount(args);
                 case "list_dialogs":
@@ -2404,11 +2404,75 @@ public class VeloAiTools {
         return ok(data);
     }
 
-    private static String listAccounts() throws Exception {
+    /**
+     * velo37: "Used Accounts" exactly as the app marks them \u2014 the
+     * ia_profile_setup/used_phones set (CountryAccountsActivity),
+     * matched by phone. The app stores the exact getClientPhone()
+     * string; matching here is digits-only on both sides so a stored
+     * "+98..." / spaced variant still matches a bare-digit phone and
+     * vice versa.
+     */
+    public static java.util.Set<String> usedPhoneDigits() {
+        java.util.Set<String> digits = new java.util.HashSet<>();
+        try {
+            for (String phone : CountryAccountsActivity.usedPhones()) {
+                String normalized = phoneDigits(phone);
+                if (!normalized.isEmpty()) {
+                    digits.add(normalized);
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return digits;
+    }
+
+    public static String phoneDigits(String phone) {
+        if (phone == null) {
+            return "";
+        }
+        StringBuilder sb = new StringBuilder(phone.length());
+        for (int i = 0; i < phone.length(); i++) {
+            char c = phone.charAt(i);
+            if (c >= '0' && c <= '9') {
+                sb.append(c);
+            }
+        }
+        return sb.toString();
+    }
+
+    /** How many logged-in accounts are marked Used. */
+    public static int usedAccountCount() {
+        java.util.Set<String> used = usedPhoneDigits();
+        int count = 0;
+        for (int a = 0; a < UserConfig.MAX_ACCOUNT_COUNT; a++) {
+            UserConfig config = UserConfig.getInstance(a);
+            if (config.isClientActivated()
+                    && used.contains(phoneDigits(config.getClientPhone()))) {
+                count++;
+            }
+        }
+        return count;
+    }
+
+    private static String listAccounts(JSONObject args) throws Exception {
+        boolean usedOnly = args != null
+                && args.optBoolean("used_only", false);
+        java.util.Set<String> usedPhones = usedPhoneDigits();
         JSONArray list = new JSONArray();
+        int loggedIn = 0;
+        int usedCount = 0;
         for (int a = 0; a < UserConfig.MAX_ACCOUNT_COUNT; a++) {
             UserConfig config = UserConfig.getInstance(a);
             if (!config.isClientActivated()) {
+                continue;
+            }
+            loggedIn++;
+            boolean used = usedPhones.contains(
+                    phoneDigits(config.getClientPhone()));
+            if (used) {
+                usedCount++;
+            }
+            if (usedOnly && !used) {
                 continue;
             }
             JSONObject o = new JSONObject();
@@ -2424,11 +2488,17 @@ public class VeloAiTools {
             o.put("name", self == null ? "" : userName(self));
             o.put("username", self == null || self.username == null ? "" : self.username);
             o.put("current", a == UserConfig.selectedAccount);
+            // velo37: Used Accounts marking (see usedPhoneDigits).
+            o.put("used", used);
             list.put(o);
         }
         JSONObject data = new JSONObject();
         data.put("accounts", list);
-        data.put("logged_in_accounts", list.length());
+        data.put("logged_in_accounts", loggedIn);
+        data.put("used_accounts", usedCount);
+        if (usedOnly) {
+            data.put("used_only", true);
+        }
         data.put("account_slots_total", UserConfig.MAX_ACCOUNT_COUNT);
         data.put("note", "account/slot values are slot indexes in the "
                 + "app's account table (0.." + (UserConfig.MAX_ACCOUNT_COUNT - 1)
@@ -2436,7 +2506,10 @@ public class VeloAiTools {
                 + "accounts are empty, so indexes are non-contiguous "
                 + "and logged_in_accounts (" + list.length() + ") is "
                 + "smaller than the highest slot. Always pass the exact "
-                + "account value from this list to other tools.");
+                + "account value from this list to other tools. "
+                + "used=true marks the app's Used Accounts "
+                + "(used_accounts is their count; used_only=true "
+                + "filters the list to them).");
         return ok(data);
     }
 

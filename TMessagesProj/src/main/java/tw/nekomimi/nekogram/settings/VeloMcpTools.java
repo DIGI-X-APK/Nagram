@@ -83,8 +83,8 @@ public class VeloMcpTools {
         JSONArray tools = new JSONArray();
         try {
             tools.put(def("list_accounts",
-                    "List all logged-in accounts: account (SLOT index in the app's account table \u2014 non-contiguous, gaps are removed accounts; logged_in_accounts is the count, not the highest slot), phone, name, and which one is current. Pass the exact account/slot value to other tools. Read-only.",
-                    props(), req()));
+                    "List all logged-in accounts: account (SLOT index in the app's account table \u2014 non-contiguous, gaps are removed accounts; logged_in_accounts is the count, not the highest slot), phone, name, which one is current, and used (true for the app's Used Accounts; used_accounts counts them). used_only=true lists only Used Accounts. Pass the exact account/slot value to other tools. Read-only.",
+                    props(prop("used_only", "boolean", "true for only Used Accounts (used=true)")), req()));
             tools.put(def("current_account",
                     "The currently selected account (index, phone, name, id). Read-only.",
                     props(), req()));
@@ -352,7 +352,7 @@ public class VeloMcpTools {
                     req("action")));
             // ---- velo34: contract-API tools (stateless per account) ----
             tools.put(def("velo_status",
-                    "Server status for orientation: app version, MCP port, tool count, selected account, logged-in account count, current live-changes seq cursor (use as since in wait_changes), server time. Read-only, fast. Call this first when unsure what is connected.",
+                    "Server status for orientation: app version, MCP port, tool count, selected account, logged-in account count, used_accounts (how many are marked Used Accounts; list_accounts shows which, used_only=true filters), current live-changes seq cursor (use as since in wait_changes), server time. Read-only, fast. Call this first when unsure what is connected.",
                     props(prop("account", "integer", ACCOUNT)),
                     req()));
             tools.put(def("get_me",
@@ -1109,6 +1109,7 @@ public class VeloMcpTools {
                     }
                 }
                 out.put("logged_in_accounts", loggedIn);
+                out.put("used_accounts", VeloAiTools.usedAccountCount());
                 out.put("account_slots_total", UserConfig.MAX_ACCOUNT_COUNT);
                 out.put("account_slots_note", "account values are SLOT "
                         + "indexes (0.." + (UserConfig.MAX_ACCOUNT_COUNT - 1)
