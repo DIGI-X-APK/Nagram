@@ -584,7 +584,7 @@ public class VeloWebApi {
         String fileName = "file_" + messageId;
         String mime = null;
         ImageLocation imageLocation = null;
-        TLObject imageParent = null;
+        Object imageParent = null;
         TLRPC.Document document = null;
         if (media instanceof TLRPC.TL_messageMediaPhoto
                 && media.photo != null) {
