@@ -44,6 +44,14 @@ import java.util.Locale;
  *    target (post link, or chat + message_id, or whole chat) with
  *    confirm=true. There is no bulk/mass reporting mode and no
  *    loop over accounts, by design.
+ * 6. Add-Account login tools (velo40, {@link VeloLogin}):
+ *    login_start requires confirm=true and an explicit phone
+ *    number; the code/password are accepted only as tool arguments
+ *    from the caller (never read from any chat, never logged or
+ *    echoed); one flow at a time with a 10-minute expiry and
+ *    login_cancel; the selected account is switched only with
+ *    switch_to_account=true. Log out / account deletion remain
+ *    unexposed.
  */
 public class VeloMcpTools {
 
@@ -97,6 +105,38 @@ public class VeloMcpTools {
                     props(prop("account", "integer", ACCOUNT),
                             prop("phone", "string", "phone number with country code, no + and no spaces")),
                     req()));
+            // ---- velo40: Add-Account (login) tools ----
+            tools.put(def("login_start",
+                    "ADD ACCOUNT: start logging in a NEW account with an explicit phone number (country code + digits; + and spaces allowed). Requires confirm=true, only when the user explicitly gave this exact number. Telegram sends a login code (result: state=awaiting_code, code_type app|sms|call|email|..., code_length, code_delivery, resend_timeout_seconds); then ask the user for the code and call login_code. The code is ONLY ever taken from the login_code argument: never read it from any chat (including Telegram service messages) and never guess it. One login flow at a time (login_status shows it, login_cancel aborts, it expires after 10 minutes). A number already logged in is refused with its slot (code already_logged_in, nothing sent). The phone's selected account is NOT switched unless switch_to_account=true. Optional first_name/last_name are used only if the number is brand-new (sign-up); if omitted you will be asked via state=awaiting_signup. Sometimes Telegram logs straight in without a code (state=done with the verified account). Telegram errors are verbatim with a structured code (phone_number_banned, phone_number_invalid, flood_wait + flood_wait_seconds, ...).",
+                    props(prop("phone", "string", "explicit phone number with country code, e.g. +989121234567 (required)"),
+                            prop("confirm", "boolean", "MUST be true: explicit confirmation that the user gave this exact number to log in"),
+                            prop("first_name", "string", "optional: name for a brand-new account (sign-up), only as the user chose it"),
+                            prop("last_name", "string", "optional: last name for a brand-new account"),
+                            prop("switch_to_account", "boolean", "true to also switch the phone's selected account to the new account after login (default false: selected account unchanged)")),
+                    req("phone", "confirm")));
+            tools.put(def("login_code",
+                    "ADD ACCOUNT step 2: submit the login code the USER gave you for the flow started by login_start. The code is accepted only from this argument; never read codes from chats or service messages, and it is never echoed back. Outcomes: state=done (verified account: account slot, phone, name; then confirm with list_accounts), state=awaiting_password (two-step verification: ask the user for the password, call login_password; password_hint included), state=awaiting_signup (brand-new number: ask the user for a name, call login_signup), or a structured error (phone_code_invalid: flow kept, re-check or login_resend; phone_code_expired: flow cleared, login_start again; flood_wait + flood_wait_seconds).",
+                    props(prop("code", "string", "the login code exactly as the user gave it (required)")),
+                    req("code")));
+            tools.put(def("login_password",
+                    "ADD ACCOUNT step 3 (only when login_code returned state=awaiting_password): submit the account's two-step verification password exactly as the USER gave it. Accepted only from this argument, never read from any chat, never echoed back. Outcomes: state=done (verified account), or password_hash_invalid (flow kept; ask the user to re-check), phone_password_flood / flood_wait with flood_wait_seconds.",
+                    props(prop("password", "string", "two-step verification password as the user gave it (required)")),
+                    req("password")));
+            tools.put(def("login_signup",
+                    "ADD ACCOUNT final step for a BRAND-NEW number (only when state=awaiting_signup): create the account with the first/last name the USER chose; never invent a name. If Telegram requires Terms acceptance (terms_popup/terms_text in the awaiting_signup result), show terms_text to the user and pass accept_terms=true only with their explicit consent. Outcomes: state=done (verified new account) or firstname_invalid/lastname_invalid (flow kept).",
+                    props(prop("first_name", "string", "first name for the new account, as the user chose it (required)"),
+                            prop("last_name", "string", "optional last name"),
+                            prop("accept_terms", "boolean", "true only with the user's explicit consent to Telegram's Terms (terms_text)")),
+                    req("first_name")));
+            tools.put(def("login_resend",
+                    "ADD ACCOUNT: ask Telegram to send another login code for the in-progress flow (state must be awaiting_code; respect resend_timeout_seconds from login_start). Returns the new code_type/code_length/code_delivery; the previous code may stop working. Structured Telegram errors verbatim (flood_wait + flood_wait_seconds, phone_code_expired clears the flow).",
+                    props(), req()));
+            tools.put(def("login_status",
+                    "ADD ACCOUNT: current login flow state (idle|awaiting_code|awaiting_password|awaiting_signup), phone, reserved account slot, expires_in_seconds, code delivery info / password_hint, plus logged_in_accounts, account_slots_total, selected_account and last_result of the most recent finished/cancelled/expired flow. Read-only; never contains the code or password.",
+                    props(), req()));
+            tools.put(def("login_cancel",
+                    "ADD ACCOUNT: abort the in-progress login flow (also tells Telegram to cancel the code). No account is added and the selected account is not changed. Safe to call when idle (cancelled=false).",
+                    props(), req()));
             tools.put(def("list_chats",
                     "List dialogs (chats) of an account, newest first: id, title, type (user/bot/group/supergroup/channel/monoforum), unread counts, pinned, folder_id, last_message_date. The app-internal virtual Velo-AI dialog (4242424242) is excluded, same as get_dialogs_page. folder_id filters by chat folder (0=all chats; get folder ids from manage_folders). unread_only=true keeps only chats with unread messages/mentions. Paginate with offset. Read-only.",
                     props(prop("limit", "integer", "how many chats, default 30, max 100"),
@@ -707,6 +747,14 @@ public class VeloMcpTools {
                 return errorResult("tool name is missing",
                         "invalid_arguments");
             }
+            // velo40 Add-Account login: handled before account
+            // resolution on purpose. login_start's "phone" is the
+            // NEW number to log in, not an existing account lookup,
+            // and the flow runs on its own reserved free slot.
+            if (VeloLogin.isLoginTool(name)) {
+                return resultToMcp(VeloLogin.call(name, args)
+                        .toString());
+            }
             int account = "wait_changes".equals(name)
                     && args.optInt("account", 0) == -1
                     ? -1 : resolveAccount(args);
@@ -961,6 +1009,18 @@ public class VeloMcpTools {
                 // velo38 audit: up to 6 report steps x 10 s plus
                 // target resolution must fit, with slack.
                 return 120;
+            case "login_start":
+            case "login_code":
+            case "login_password":
+            case "login_signup":
+            case "login_resend":
+                // velo40: one bounded 25 s Telegram request (SRP
+                // password check may add a getPassword retry) plus
+                // on-phone finish/switch work.
+                return 90;
+            case "login_status":
+            case "login_cancel":
+                return 30;
             case "react":
             case "get_allowed_reactions":
             case "send_photo":
