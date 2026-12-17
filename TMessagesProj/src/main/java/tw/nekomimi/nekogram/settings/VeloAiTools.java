@@ -5918,6 +5918,153 @@ public class VeloAiTools {
         return null;
     }
 
+
+    /** Write permission for reactions, with a precise reason. */
+    private static class ReactionPermission {
+        boolean allowed = true;
+        /** not_member | kicked | banned_reactions | banned_messages
+         *  | reactions_disabled | service_message | null */
+        String reason;
+        String detail;
+    }
+
+    /**
+     * velo39: can_react must reflect WRITE permission, not only the
+     * chat's allowed-reaction set. Premium Tools reported
+     * can_react=true, then react failed CHAT_WRITE_FORBIDDEN: the
+     * account was not a member / was banned from reactions, which
+     * the allowed set alone cannot see. Checks, in order: private
+     * chats pass; creator/admin pass; left/kicked/forbidden chat;
+     * personal banned_rights (send_reactions / send_messages /
+     * view_messages); default_banned_rights send_reactions (groups;
+     * broadcast channels bypass it exactly like ChatActivity does
+     * via isChannelAndNotMegaGroup); and for channels/supergroups
+     * a live channels.getParticipant(self) membership check, which
+     * catches not-joined public channels and participant-level
+     * bans the cached Chat object does not carry. A participant
+     * fetch that fails for other reasons does not block: the send
+     * itself then decides, and its error is mapped precisely.
+     */
+    private static ReactionPermission reactionPermission(
+            int account, Resolved r) {
+        ReactionPermission out = new ReactionPermission();
+        TLRPC.Chat chat = r.chat;
+        if (chat == null) {
+            return out; // private / bot / Saved Messages
+        }
+        if (chat.creator || chat.admin_rights != null) {
+            return out;
+        }
+        if (ChatObject.isKickedFromChat(chat)) {
+            out.allowed = false;
+            out.reason = "kicked";
+            out.detail = "this account was kicked/banned from "
+                    + r.title;
+            return out;
+        }
+        if (ChatObject.isNotInChat(chat)) {
+            out.allowed = false;
+            out.reason = "not_member";
+            out.detail = "this account is not a member of "
+                    + r.title + " (left or never joined); "
+                    + "Telegram refuses reactions with "
+                    + "CHAT_WRITE_FORBIDDEN";
+            return out;
+        }
+        TLRPC.TL_chatBannedRights banned = chat.banned_rights;
+        if (banned != null && (banned.send_reactions
+                || banned.send_messages || banned.view_messages)) {
+            out.allowed = false;
+            out.reason = banned.send_reactions
+                    ? "banned_reactions" : "banned_messages";
+            out.detail = "this account is restricted in " + r.title
+                    + " (send_reactions=" + banned.send_reactions
+                    + ", send_messages=" + banned.send_messages
+                    + (banned.until_date > 0
+                            ? ", until_date=" + banned.until_date
+                            : "") + ")";
+            return out;
+        }
+        boolean broadcast = ChatObject.isChannelAndNotMegaGroup(chat);
+        // Explicit default-rights check (not canUserDoAction, which
+        // also returns false when default_banned_rights is absent).
+        if (!broadcast && chat.default_banned_rights != null
+                && chat.default_banned_rights.send_reactions) {
+            out.allowed = false;
+            out.reason = "banned_reactions";
+            out.detail = "reactions are disabled for members of "
+                    + r.title + " (default_banned_rights "
+                    + "send_reactions)";
+            return out;
+        }
+        if (ChatObject.isChannel(chat)) {
+            try {
+                MessagesController controller =
+                        MessagesController.getInstance(account);
+                TLRPC.TL_channels_getParticipant req =
+                        new TLRPC.TL_channels_getParticipant();
+                req.channel = MessagesController.getInputChannel(chat);
+                long selfId = UserConfig.getInstance(account)
+                        .getClientUserId();
+                TLRPC.User self = controller.getUser(selfId);
+                req.participant = self != null
+                        ? MessagesController.getInputPeer(self)
+                        : new TLRPC.TL_inputPeerSelf();
+                SyncResult result = sendSync(account, req, 20);
+                if (result.error != null
+                        && result.error.text != null
+                        && result.error.text.contains(
+                                "USER_NOT_PARTICIPANT")) {
+                    out.allowed = false;
+                    out.reason = "not_member";
+                    out.detail = "this account is not a member of "
+                            + r.title + " (USER_NOT_PARTICIPANT); "
+                            + "Telegram refuses reactions with "
+                            + "CHAT_WRITE_FORBIDDEN";
+                    return out;
+                }
+                if (result.response
+                        instanceof TLRPC.TL_channels_channelParticipant) {
+                    TLRPC.ChannelParticipant participant =
+                            ((TLRPC.TL_channels_channelParticipant)
+                                    result.response).participant;
+                    if (participant != null) {
+                        if (participant.left
+                                || participant instanceof
+                                        TLRPC.TL_channelParticipantLeft) {
+                            out.allowed = false;
+                            out.reason = "not_member";
+                            out.detail = "this account has left "
+                                    + r.title;
+                            return out;
+                        }
+                        TLRPC.TL_chatBannedRights pb =
+                                participant.banned_rights;
+                        if (pb != null && (pb.send_reactions
+                                || pb.send_messages
+                                || pb.view_messages)) {
+                            out.allowed = false;
+                            out.reason = pb.send_reactions
+                                    ? "banned_reactions"
+                                    : "banned_messages";
+                            out.detail = "this account is "
+                                    + "restricted in " + r.title
+                                    + " (participant banned_rights "
+                                    + "send_reactions="
+                                    + pb.send_reactions
+                                    + ", send_messages="
+                                    + pb.send_messages + ")";
+                            return out;
+                        }
+                    }
+                }
+            } catch (Throwable ignored) {
+                // Inconclusive: do not block on a failed probe.
+            }
+        }
+        return out;
+    }
+
     private static String getAllowedReactions(JSONObject args,
                                               int currentAccount)
             throws Exception {
@@ -5926,6 +6073,13 @@ public class VeloAiTools {
         AllowedReactions allowed =
                 computeAllowedReactions(account, r);
         JSONObject data = allowed.summaryJson(account);
+        ReactionPermission permission =
+                reactionPermission(account, r);
+        data.put("can_react_in_chat", permission.allowed);
+        if (!permission.allowed) {
+            data.put("can_react_reason", permission.reason);
+            data.put("can_react_detail", permission.detail);
+        }
         if (args.has("message_id") && !args.isNull("message_id")) {
             int messageId = args.optInt("message_id", 0);
             if (messageId <= 0) {
@@ -5948,11 +6102,22 @@ public class VeloAiTools {
                     currentReactionsJson(fetched.message));
             data.put("chosen_by_me",
                     chosenByMeJson(fetched.message));
+            boolean setAllows = allowed.allowed.length() > 0
+                    || allowed.customAllowed
+                    || allowed.paidAvailable;
             boolean canReact = fetched.message.action == null
-                    && (allowed.allowed.length() > 0
-                            || allowed.customAllowed
-                            || allowed.paidAvailable);
+                    && setAllows && permission.allowed;
             data.put("can_react", canReact);
+            if (!canReact) {
+                data.put("can_react_reason", !permission.allowed
+                        ? permission.reason
+                        : fetched.message.action != null
+                                ? "service_message"
+                                : "reactions_disabled");
+                if (!permission.allowed) {
+                    data.put("can_react_detail", permission.detail);
+                }
+            }
         }
         // Read-only: no visible navigation side effect.
         return ok(data);
@@ -6071,6 +6236,25 @@ public class VeloAiTools {
             }
         }
 
+        if (action.equals("add")) {
+            ReactionPermission permission =
+                    reactionPermission(account, r);
+            if (!permission.allowed) {
+                JSONObject extras = allowed != null
+                        ? allowed.summaryJson(account)
+                        : new JSONObject();
+                extras.put("reacted", false);
+                extras.put("can_react", false);
+                extras.put("can_react_reason", permission.reason);
+                if (paidCount > 0) {
+                    extras.put("stars_spent", 0);
+                }
+                return errorWithExtras("cannot react in " + r.title
+                        + ": " + permission.detail
+                        + "; nothing was sent",
+                        "chat_write_forbidden", extras);
+            }
+        }
         boolean premium = UserConfig.getInstance(account)
                 .isPremium();
         TLRPC.Reaction target = null;
@@ -6289,7 +6473,12 @@ public class VeloAiTools {
                             + (paidCount > 0 ? ", a retry could "
                                     + "spend stars twice" : "")
                             + ")" : ""),
-                    unknown ? "timeout" : "telegram_error", extras);
+                    unknown ? "timeout"
+                            : errText.contains("CHAT_WRITE_FORBIDDEN")
+                                    || errText.contains(
+                                            "USER_NOT_PARTICIPANT")
+                                    ? "chat_write_forbidden"
+                                    : "telegram_error", extras);
         }
         if (result.response instanceof TLRPC.Updates) {
             processUpdatesAsync(account,

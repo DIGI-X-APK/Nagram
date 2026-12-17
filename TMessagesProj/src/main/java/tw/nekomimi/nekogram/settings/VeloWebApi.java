@@ -3,6 +3,7 @@ package tw.nekomimi.nekogram.settings;
 import org.json.JSONArray;
 import org.json.JSONObject;
 import org.telegram.messenger.ApplicationLoader;
+import org.telegram.messenger.ChatObject;
 import org.telegram.messenger.FileLoader;
 import org.telegram.messenger.FileLog;
 import org.telegram.messenger.ImageLocation;
@@ -397,6 +398,45 @@ public class VeloWebApi {
             return transparentPng(session);
         }
         FileLoader loader = FileLoader.getInstance(account);
+        // velo39 ROOT CAUSE of "some photos stuck at 0 bytes forever"
+        // (Anime Illustrations msg 2409): loadMessageForWeb returns
+        // the LOCAL cached message first, whose file_reference may
+        // be expired. FileLoader then asks FileRefController to
+        // refresh it, but that only works when parentObject is a
+        // MessageObject/Message/User/Chat/... it can re-fetch from
+        // (requestReferenceFromServer); a TLRPC.Photo, a Document
+        // or null falls into sendErrorToObject, the operation dies
+        // silently with 0 bytes, and every re-kick repeats it.
+        // Recent media worked only because its reference was still
+        // valid. Fix: always pass a MessageObject parent (photo,
+        // thumb, video, document, voice alike), with peer/dialog
+        // filled from the requested chat when the cached message
+        // lacks them, so the refresh re-fetches this exact message.
+        if (message.dialog_id == 0) {
+            message.dialog_id = chatId;
+        }
+        if (message.peer_id == null) {
+            if (chatId > 0) {
+                TLRPC.TL_peerUser peer = new TLRPC.TL_peerUser();
+                peer.user_id = chatId;
+                message.peer_id = peer;
+            } else {
+                TLRPC.Chat peerChat = MessagesController
+                        .getInstance(account).getChat(-chatId);
+                if (peerChat != null && ChatObject.isChannel(peerChat)) {
+                    TLRPC.TL_peerChannel peer =
+                            new TLRPC.TL_peerChannel();
+                    peer.channel_id = -chatId;
+                    message.peer_id = peer;
+                } else {
+                    TLRPC.TL_peerChat peer = new TLRPC.TL_peerChat();
+                    peer.chat_id = -chatId;
+                    message.peer_id = peer;
+                }
+            }
+        }
+        MessageObject mediaParent =
+                new MessageObject(account, message, false, false);
         File file = loader.getPathToAttach(location, true);
         if (file == null || !file.isFile() || file.length() == 0) {
             try {
@@ -562,7 +602,7 @@ public class VeloWebApi {
             fileName = (thumb ? "thumb_" : "photo_") + messageId + ".jpg";
             mime = "image/jpeg";
             imageLocation = ImageLocation.getForPhoto(best, media.photo);
-            imageParent = media.photo;
+            imageParent = mediaParent;
         } else if (media.document != null) {
             document = media.document;
             if (thumb) {
@@ -577,7 +617,7 @@ public class VeloWebApi {
                 mime = "image/jpeg";
                 fileName = "thumb_" + messageId + ".jpg";
                 imageLocation = ImageLocation.getForDocument(size, document);
-                imageParent = document;
+                imageParent = mediaParent;
             } else {
                 attach = document;
                 expected = document.size;
@@ -681,6 +721,17 @@ public class VeloWebApi {
             long deadline = System.currentTimeMillis() + waitMs;
             File ready = null;
             long nextKickAt = 0;
+            // velo39 stall detection: bytes on disk (final, store
+            // and .temp candidates) must grow. Zero growth for the
+            // whole stall window despite re-kicks = the loader is
+            // not progressing (dead reference with no refresh path,
+            // no access, DC unreachable): stop early with an honest
+            // download_stalled instead of infinite "downloading".
+            long stallWindowMs = Math.min(20000,
+                    Math.max(8000, waitMs / 2));
+            long lastBytes = -1;
+            long lastGrowthAt = System.currentTimeMillis();
+            boolean stalled = false;
             while (true) {
                 ready = completeMediaFile(cacheFile, storeFile, expected);
                 if (ready != null) {
@@ -700,12 +751,22 @@ public class VeloWebApi {
                             loader.loadFile(imageLocation, imageParent,
                                     null, FileLoader.PRIORITY_HIGH, 1);
                         } else if (document != null) {
-                            loader.loadFile(document, null,
+                            loader.loadFile(document, mediaParent,
                                     FileLoader.PRIORITY_HIGH, 1);
                         }
                     } catch (Throwable ignored) {
                     }
                     nextKickAt = now + 5000;
+                }
+                long bytesNow = mediaBytesOnDisk(cacheFile, storeFile);
+                if (bytesNow > lastBytes) {
+                    lastBytes = bytesNow;
+                    lastGrowthAt = now;
+                } else if (waitMs >= 8000
+                        && now - lastGrowthAt >= stallWindowMs
+                        && now < deadline) {
+                    stalled = true;
+                    break;
                 }
                 if (now >= deadline) {
                     break;
@@ -748,20 +809,62 @@ public class VeloWebApi {
             JSONObject info = new JSONObject();
             info.put("ok", true);
             info.put("downloaded", false);
-            info.put("code", "downloading");
+            info.put("code", stalled ? "download_stalled"
+                    : "downloading");
             info.put("expected_size", expected);
-            info.put("on_disk_bytes",
-                    partial == null ? 0 : partial.length());
+            info.put("on_disk_bytes", Math.max(
+                    partial == null ? 0 : partial.length(),
+                    mediaBytesOnDisk(cacheFile, storeFile)));
             info.put("file_name", fileName);
             info.put("mime", mime);
-            info.put("error", "file is still downloading on the phone; "
-                    + "retry");
+            info.put("error", stalled
+                    ? "download made no progress for "
+                            + (stallWindowMs / 1000) + "s despite "
+                            + "re-kicks (expired file reference, no "
+                            + "access to this media, or unreachable "
+                            + "datacenter); retry once, and if it "
+                            + "stalls again this account likely "
+                            + "cannot fetch this file"
+                    : "file is still downloading on the phone; "
+                            + "retry");
             return VeloHttp.Response.json(VeloHttp.Status.ACCEPTED, info);
         } finally {
             if (acquired) {
                 MEDIA_SLOTS.release();
             }
         }
+    }
+
+    /**
+     * Bytes already on disk for this attach, .temp partials included
+     * (FileLoadOperation writes <name>.temp beside the final file;
+     * counting only the final file reported 0 during real progress).
+     */
+    private static long mediaBytesOnDisk(File cacheFile, File storeFile) {
+        long best = 0;
+        for (File candidate : new File[]{cacheFile, storeFile}) {
+            if (candidate == null) {
+                continue;
+            }
+            if (candidate.isFile()) {
+                best = Math.max(best, candidate.length());
+            }
+            File parent = candidate.getParentFile();
+            if (parent == null) {
+                continue;
+            }
+            String name = candidate.getName();
+            int dot = name.lastIndexOf('.');
+            String base = dot > 0 ? name.substring(0, dot) : name;
+            for (String tempName : new String[]{name + ".temp",
+                    base + ".temp"}) {
+                File temp = new File(parent, tempName);
+                if (temp.isFile()) {
+                    best = Math.max(best, temp.length());
+                }
+            }
+        }
+        return best;
     }
 
     /**

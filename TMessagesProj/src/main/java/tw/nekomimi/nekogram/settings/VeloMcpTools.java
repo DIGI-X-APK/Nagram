@@ -206,7 +206,7 @@ public class VeloMcpTools {
                             prop("account", "integer", ACCOUNT)),
                     req("chat")));
             tools.put(def("get_allowed_reactions",
-                    "Read-only: which reactions are actually allowed in one explicitly named chat (channel posts, supergroups, groups, private/bot, Saved Messages; direct=true for a channel's direct messages). Call this BEFORE react: it returns mode (all|some|none), source (server|cache|default_private), allowed_reactions (emoji entries with title/premium/inactive/enabled, custom-emoji entries with custom_emoji_id as a string), custom_emoji_allowed (arbitrary custom emoji; in mode=some only the listed custom ids), paid_reactions_available (stars), max_user_reactions and reactions_limit. With message_id it also returns current_reactions (including paid {type:\"paid\",count,chosen_by_me}), chosen_by_me and can_react. The chat's own restriction is fetched fresh from Telegram; if that fails a cached restriction is used (source=cache), and if neither exists the call errors instead of guessing.",
+                    "Read-only: which reactions are actually allowed in one explicitly named chat (channel posts, supergroups, groups, private/bot, Saved Messages; direct=true for a channel's direct messages). Call this BEFORE react: it returns mode (all|some|none), source (server|cache|default_private), allowed_reactions (emoji entries with title/premium/inactive/enabled, custom-emoji entries with custom_emoji_id as a string), custom_emoji_allowed (arbitrary custom emoji; in mode=some only the listed custom ids), paid_reactions_available (stars), max_user_reactions and reactions_limit. With message_id it also returns current_reactions (including paid {type:\"paid\",count,chosen_by_me}), chosen_by_me and can_react (can_react=false carries can_react_reason: not_member|kicked|banned_reactions|banned_messages|reactions_disabled|service_message; can_react_in_chat reports write permission even without message_id). The chat's own restriction is fetched fresh from Telegram; if that fails a cached restriction is used (source=cache), and if neither exists the call errors instead of guessing.",
                     props(prop("chat", "string", CHAT),
                             prop("message_id", "integer", "optional: also report this message's current reactions, your chosen ones and can_react"),
                             prop("direct", "boolean", "true for a channel's direct messages (monoforum)"),
@@ -2077,8 +2077,19 @@ public class VeloMcpTools {
             info.put("downloaded", false);
             info.put("chat_id", chatId);
             info.put("message_id", messageId);
-            info.put("code", "downloading");
-            info.put("note", "file is not complete on the phone yet; "
+            // velo39: keep the downloader's precise code
+            // (download_stalled must not be flattened back to
+            // endless "downloading").
+            if (!"download_stalled".equals(info.optString("code"))) {
+                info.put("code", "downloading");
+            }
+            info.put("note", "download_stalled".equals(
+                    info.optString("code"))
+                    ? "download made no progress on the phone; see "
+                            + "error. One retry is reasonable; "
+                            + "repeated stalls mean this account "
+                            + "likely cannot fetch this file"
+                    : "file is not complete on the phone yet; "
                     + "retry in a few seconds"
                     + (args.optBoolean("only_if_downloaded", false)
                             ? " (only_if_downloaded=true, so no download "
