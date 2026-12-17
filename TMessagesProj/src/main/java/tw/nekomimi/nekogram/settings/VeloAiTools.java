@@ -1176,6 +1176,17 @@ public class VeloAiTools {
         boolean ready = ensureDialogsLoaded(account, folderId);
         ArrayList<TLRPC.Dialog> local = new ArrayList<>(
                 MessagesController.getInstance(account).getDialogs(folderId));
+        // velo37: the virtual Velo-AI dialog (4242424242) lives in the
+        // local dialog list but is not a Telegram chat; list_chats /
+        // search_chats must not report it (get_dialogs_page, a server
+        // page, never contains it). Filter once here, the shared
+        // source, so both tools agree.
+        for (int i = local.size() - 1; i >= 0; i--) {
+            TLRPC.Dialog d = local.get(i);
+            if (d == null || VeloAiDialog.isVeloAiDialog(d.id)) {
+                local.remove(i);
+            }
+        }
         if (ready && !local.isEmpty()) {
             return local;
         }
@@ -1204,7 +1215,8 @@ public class VeloAiTools {
                 if (dialog.id == 0 && dialog.peer != null) {
                     dialog.id = DialogObject.getPeerDialogId(dialog.peer);
                 }
-                if (dialog.id != 0) {
+                if (dialog.id != 0
+                        && !VeloAiDialog.isVeloAiDialog(dialog.id)) {
                     dialogs.add(dialog);
                 }
             }

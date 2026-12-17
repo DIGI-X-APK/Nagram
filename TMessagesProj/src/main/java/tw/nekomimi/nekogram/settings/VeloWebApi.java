@@ -6,6 +6,7 @@ import org.telegram.messenger.ApplicationLoader;
 import org.telegram.messenger.FileLoader;
 import org.telegram.messenger.FileLog;
 import org.telegram.messenger.ImageLocation;
+import org.telegram.messenger.MessageObject;
 import org.telegram.messenger.MessagesController;
 import org.telegram.messenger.UserConfig;
 import org.telegram.tgnet.TLObject;
@@ -525,7 +526,12 @@ public class VeloWebApi {
             }
         }
         FileLoader loader = FileLoader.getInstance(account);
-        File file = null;
+        // velo37: the attach object whose bytes are wanted (photo size,
+        // document thumb size, or the document itself). Two candidate
+        // paths exist for it: the cache path (where a cacheType=1
+        // download lands) and the store path (where the app itself put
+        // it when the user viewed it: image/video/audio/document dir).
+        TLObject attach = null;
         long expected = 0;
         String fileName = "file_" + messageId;
         String mime = null;
@@ -534,37 +540,38 @@ public class VeloWebApi {
         TLRPC.Document document = null;
         if (media instanceof TLRPC.TL_messageMediaPhoto
                 && media.photo != null) {
-            TLRPC.PhotoSize best = FileLoader
-                    .getClosestPhotoSizeWithSize(media.photo.sizes, 1280);
+            // velo37: thumb=true was ignored for photos (always the
+            // 1280 size). Pick ~320 for a thumb, ~1280 otherwise,
+            // never a stripped/path inline size (no downloadable file).
+            TLRPC.PhotoSize best = pickPhotoSize(media.photo.sizes,
+                    thumb ? 320 : 1280);
             if (best == null) {
                 return errorResponse(VeloHttp.Status.NOT_FOUND,
                         "unsupported", "no photo size");
             }
-            file = loader.getPathToAttach(best, true);
+            attach = best;
             expected = best.size;
-            fileName = "photo_" + messageId + ".jpg";
+            fileName = (thumb ? "thumb_" : "photo_") + messageId + ".jpg";
             mime = "image/jpeg";
             imageLocation = ImageLocation.getForPhoto(best, media.photo);
             imageParent = media.photo;
         } else if (media.document != null) {
             document = media.document;
             if (thumb) {
-                TLRPC.PhotoSize size = document.thumbs.isEmpty() ? null
-                        : FileLoader.getClosestPhotoSizeWithSize(
-                                document.thumbs, 320);
+                TLRPC.PhotoSize size = pickPhotoSize(document.thumbs, 320);
                 if (size == null) {
                     return errorResponse(VeloHttp.Status.NOT_FOUND,
                             "unsupported",
                             "no thumbnail for this file");
                 }
-                file = loader.getPathToAttach(size, true);
+                attach = size;
                 expected = size.size;
                 mime = "image/jpeg";
                 fileName = "thumb_" + messageId + ".jpg";
                 imageLocation = ImageLocation.getForDocument(size, document);
                 imageParent = document;
             } else {
-                file = loader.getPathToAttach(document, true);
+                attach = document;
                 expected = document.size;
                 mime = document.mime_type;
                 for (TLRPC.DocumentAttribute attr : document.attributes) {
@@ -581,24 +588,30 @@ public class VeloWebApi {
             return errorResponse(VeloHttp.Status.NOT_FOUND,
                     "unsupported", "unsupported media kind");
         }
-        if (file == null) {
+        if (attach == null) {
+            return errorResponse(VeloHttp.Status.NOT_FOUND,
+                    "unsupported", "no file path for this media");
+        }
+        File cacheFile = loader.getPathToAttach(attach, true);
+        File storeFile = storeMediaFile(attach, document, thumb);
+        if (cacheFile == null || cacheFile.getPath().isEmpty()) {
             return errorResponse(VeloHttp.Status.NOT_FOUND,
                     "unsupported", "no file path for this media");
         }
         if (mime == null || mime.isEmpty()) {
-            mime = sniffMime(file, "application/octet-stream");
+            mime = sniffMime(cacheFile, "application/octet-stream");
         }
         String disposition = download
                 ? "attachment; filename=\""
                         + fileName.replace("\\", "_").replace("\"", "_")
                         + "\""
                 : null;
-        boolean complete = file.isFile() && file.length() > 0
-                && (expected <= 0 || file.length() >= expected);
-        if (complete) {
+        File completeFile = completeMediaFile(cacheFile, storeFile,
+                expected);
+        if (completeFile != null) {
             // Already on the phone: served from that exact copy, with
             // ETag + Range. No Telegram re-download, ever.
-            return fileResponse(session, file, mime, disposition);
+            return fileResponse(session, completeFile, mime, disposition);
         }
         if ("1".equals(parms.get("peek"))) {
             // velo34 MCP only_if_downloaded: report state, start nothing.
@@ -606,16 +619,35 @@ public class VeloWebApi {
             info.put("ok", true);
             info.put("downloaded", false);
             info.put("expected_size", expected);
-            info.put("on_disk_bytes", file.isFile() ? file.length() : 0);
+            info.put("on_disk_bytes", Math.max(
+                    cacheFile.isFile() ? cacheFile.length() : 0,
+                    storeFile != null && storeFile.isFile()
+                            ? storeFile.length() : 0));
             info.put("file_name", fileName);
             info.put("mime", mime);
             return VeloHttp.Response.json(VeloHttp.Status.ACCEPTED, info);
         }
-        // Not complete yet: ask the loader once (high priority: the user
-        // is looking at it) and stream the file while it grows, so the
-        // first byte is served immediately instead of after the whole
-        // download. Slow files never hold an API command thread: this
-        // runs on the media lane and is capped by MEDIA_SLOTS.
+        // Not complete yet: start the download and WAIT for it, up to
+        // wait_ms (MCP passes its wait_ms; the plain web route keeps
+        // the old short 1500 ms first-byte wait).
+        //
+        // velo37 ROOT CAUSE of "photo/thumb never downloads": the old
+        // code watched the CACHE path (getPathToAttach(attach, true))
+        // but started the download with cacheType=0, which stores the
+        // finished file in the image/video/audio/document directory
+        // (FileLoader.loadFileInternal) \u2014 so the watched cache file
+        // never appeared, waitForFile(1500) expired, and every call
+        // answered 202 "file is not on disk yet" after ~1.7 s,
+        // ignoring wait_ms entirely (it was never passed in). Only
+        // stickers worked, because their store dir IS the cache dir.
+        // Thumbs had a second bug: document != null took the
+        // full-document branch, so the thumb itself was never
+        // requested. Fix: cacheType=1 (final file lands exactly on
+        // the watched cache path, same pairing the avatar route and
+        // the in-app preview code already use), imageLocation first
+        // (photo AND thumb), and a real wait bounded by wait_ms.
+        long waitMs = Math.max(0, Math.min(90000,
+                parseLong(parms.get("wait_ms"), 1500)));
         MEDIA_WAITING.incrementAndGet();
         boolean slotAcquired;
         try {
@@ -638,43 +670,180 @@ public class VeloWebApi {
         }
         boolean acquired = true;
         try {
-            try {
-                if (document != null) {
-                    loader.loadFile(document, null,
-                            FileLoader.PRIORITY_HIGH, 0);
-                } else if (imageLocation != null) {
-                    loader.loadFile(imageLocation, imageParent, null,
-                            FileLoader.PRIORITY_HIGH, 0);
+            long deadline = System.currentTimeMillis() + waitMs;
+            File ready = null;
+            long nextKickAt = 0;
+            while (true) {
+                ready = completeMediaFile(cacheFile, storeFile, expected);
+                if (ready != null) {
+                    break;
                 }
-            } catch (Throwable ignored) {
+                long now = System.currentTimeMillis();
+                if (now >= nextKickAt) {
+                    // (Re-)issue the request: first kick starts it,
+                    // later kicks re-boost priority / restart an
+                    // operation that failed or was cancelled. The
+                    // loader dedupes by file name, so this never
+                    // starts a second copy. Account is explicit:
+                    // loader is this account's FileLoader, selected
+                    // or not.
+                    try {
+                        if (imageLocation != null) {
+                            loader.loadFile(imageLocation, imageParent,
+                                    null, FileLoader.PRIORITY_HIGH, 1);
+                        } else if (document != null) {
+                            loader.loadFile(document, null,
+                                    FileLoader.PRIORITY_HIGH, 1);
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                    nextKickAt = now + 5000;
+                }
+                if (now >= deadline) {
+                    break;
+                }
+                try {
+                    Thread.sleep(Math.min(200,
+                            Math.max(1, deadline - now)));
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    break;
+                }
             }
-            // velo32: if bytes already exist, stream them now while
-            // the file grows; only wait briefly for the first byte.
-            File ready = file.isFile() && file.length() > 0 ? file
-                    : waitForFile(file, 0, 1500);
-            long total = expected > 0 ? expected
-                    : (ready != null ? ready.length() : file.length());
-            if (total <= 0) {
-                return errorResponse(VeloHttp.Status.ACCEPTED,
-                        "downloading",
-                        "file is still downloading on the phone; retry");
+            if (ready != null) {
+                return fileResponse(session, ready, mime, disposition);
             }
-            VeloHttp.Response streamed = growingResponse(
-                    session, file, total, mime, disposition);
-            // velo36 LEAK FIX: growingResponse can return a plain error
-            // response (file not on disk yet) with NO stream attached.
-            // The old code marked the slot transferred unconditionally,
-            // so that path leaked the slot forever; after a few such
-            // failures every media request hit "media queue is busy".
-            // Ownership transfers only when a growing stream exists;
-            // otherwise the finally below releases the slot.
-            acquired = !(streamed.stream instanceof GrowingFileInputStream);
-            return streamed;
+            // Honest timeout: the download keeps running on the phone.
+            // If a partial copy is already growing on disk (app-side
+            // download in the store dir), stream it progressively as
+            // before; otherwise report downloading with real sizes.
+            File partial = null;
+            for (File candidate : new File[]{cacheFile, storeFile}) {
+                if (candidate != null && candidate.isFile()
+                        && candidate.length() > 0
+                        && (partial == null
+                                || candidate.length() > partial.length())) {
+                    partial = candidate;
+                }
+            }
+            if (partial != null && expected > partial.length()
+                    && parms.get("wait_ms") == null) {
+                VeloHttp.Response streamed = growingResponse(
+                        session, partial, expected, mime, disposition);
+                // velo36 LEAK FIX: ownership of the media slot
+                // transfers only when a growing stream exists;
+                // otherwise the finally below releases it.
+                acquired = !(streamed.stream
+                        instanceof GrowingFileInputStream);
+                return streamed;
+            }
+            JSONObject info = new JSONObject();
+            info.put("ok", true);
+            info.put("downloaded", false);
+            info.put("code", "downloading");
+            info.put("expected_size", expected);
+            info.put("on_disk_bytes",
+                    partial == null ? 0 : partial.length());
+            info.put("file_name", fileName);
+            info.put("mime", mime);
+            info.put("error", "file is still downloading on the phone; "
+                    + "retry");
+            return VeloHttp.Response.json(VeloHttp.Status.ACCEPTED, info);
         } finally {
             if (acquired) {
                 MEDIA_SLOTS.release();
             }
         }
+    }
+
+    /**
+     * velo37: downloadable photo/thumb size closest to the target side
+     * (largest side not over target, else the smallest over it).
+     * Stripped/path/empty sizes carry no downloadable file and are
+     * never picked \u2014 getClosestPhotoSizeWithSize could return one,
+     * whose path is empty and whose download never starts.
+     */
+    private static TLRPC.PhotoSize pickPhotoSize(
+            java.util.List<TLRPC.PhotoSize> sizes, int targetSide) {
+        if (sizes == null) {
+            return null;
+        }
+        TLRPC.PhotoSize bestUnder = null;
+        TLRPC.PhotoSize bestOver = null;
+        for (TLRPC.PhotoSize size : sizes) {
+            if (size == null
+                    || size instanceof TLRPC.TL_photoStrippedSize
+                    || size instanceof TLRPC.TL_photoPathSize
+                    || size instanceof TLRPC.TL_photoSizeEmpty
+                    || size.location == null) {
+                continue;
+            }
+            int side = Math.max(size.w, size.h);
+            if (side <= targetSide) {
+                if (bestUnder == null
+                        || side > Math.max(bestUnder.w, bestUnder.h)) {
+                    bestUnder = size;
+                }
+            } else if (bestOver == null
+                    || side < Math.max(bestOver.w, bestOver.h)) {
+                bestOver = size;
+            }
+        }
+        return bestUnder != null ? bestUnder : bestOver;
+    }
+
+    /**
+     * Where the app itself stores this attach when viewed/downloaded
+     * in the UI (cacheType=0 store dir). Built directly instead of
+     * getPathToAttach(attach, false): that consults the SELECTED
+     * account's file-path database even for another account's media.
+     * Only used as an already-downloaded candidate; new downloads go
+     * to the cache path.
+     */
+    private static File storeMediaFile(TLObject attach,
+                                       TLRPC.Document document,
+                                       boolean thumb) {
+        try {
+            if (!thumb && document != null) {
+                if (document.localPath != null
+                        && !document.localPath.isEmpty()) {
+                    return new File(document.localPath);
+                }
+                int type;
+                if (MessageObject.isVoiceDocument(document)) {
+                    type = FileLoader.MEDIA_DIR_AUDIO;
+                } else if (MessageObject.isVideoDocument(document)
+                        || MessageObject.isGifDocument(document)) {
+                    type = FileLoader.MEDIA_DIR_VIDEO;
+                } else if (MessageObject.isStickerDocument(document)) {
+                    type = FileLoader.MEDIA_DIR_CACHE;
+                } else {
+                    type = FileLoader.MEDIA_DIR_DOCUMENT;
+                }
+                File dir = FileLoader.getDirectory(type);
+                return dir == null ? null
+                        : new File(dir, FileLoader.getAttachFileName(document));
+            }
+            File dir = FileLoader.getDirectory(FileLoader.MEDIA_DIR_IMAGE);
+            return dir == null ? null
+                    : new File(dir, FileLoader.getAttachFileName(attach));
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    /** The candidate that already holds the complete file, or null. */
+    private static File completeMediaFile(File cacheFile, File storeFile,
+                                          long expected) {
+        for (File candidate : new File[]{cacheFile, storeFile}) {
+            if (candidate != null && candidate.isFile()
+                    && candidate.length() > 0
+                    && (expected <= 0
+                            || candidate.length() >= expected)) {
+                return candidate;
+            }
+        }
+        return null;
     }
 
     /**

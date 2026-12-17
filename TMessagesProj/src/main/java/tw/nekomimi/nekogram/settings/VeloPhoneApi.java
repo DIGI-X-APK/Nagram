@@ -877,6 +877,11 @@ public class VeloPhoneApi {
             if (did == 0 && dialog.peer != null) {
                 did = DialogObject.getPeerDialogId(dialog.peer);
             }
+            // velo37: never report the virtual Velo-AI dialog
+            // (4242424242) in get_dialogs_page, matching list_chats.
+            if (VeloAiDialog.isVeloAiDialog(did)) {
+                continue;
+            }
             JSONObject o = new JSONObject();
             o.put("chat_id", did);
             TLRPC.User user = did > 0 ? usersById.get(did) : null;

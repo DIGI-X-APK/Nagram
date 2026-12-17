@@ -94,7 +94,7 @@ public class VeloMcpTools {
                             prop("phone", "string", "phone number with country code, no + and no spaces")),
                     req()));
             tools.put(def("list_chats",
-                    "List dialogs (chats) of an account, newest first: id, title, type (user/bot/group/supergroup/channel/monoforum), unread counts, pinned, folder_id, last_message_date. folder_id filters by chat folder (0=all chats; get folder ids from manage_folders). unread_only=true keeps only chats with unread messages/mentions. Paginate with offset. Read-only.",
+                    "List dialogs (chats) of an account, newest first: id, title, type (user/bot/group/supergroup/channel/monoforum), unread counts, pinned, folder_id, last_message_date. The app-internal virtual Velo-AI dialog (4242424242) is excluded, same as get_dialogs_page. folder_id filters by chat folder (0=all chats; get folder ids from manage_folders). unread_only=true keeps only chats with unread messages/mentions. Paginate with offset. Read-only.",
                     props(prop("limit", "integer", "how many chats, default 30, max 100"),
                             prop("folder_id", "integer", "chat folder id, default 0 (all chats)"),
                             prop("unread_only", "boolean", "true for only chats with unread messages/mentions"),
@@ -360,7 +360,7 @@ public class VeloMcpTools {
                     props(prop("account", "integer", ACCOUNT)),
                     req()));
             tools.put(def("get_dialogs_page",
-                    "One page of dialogs straight from Telegram (messages.getDialogs), newest first, with unread counts, draft, folder_ids, muted/pinned/archived state and last_message. Cursor pagination: pass next_offset_date/next_offset_id/next_offset_peer from the previous result until is_fully_loaded=true. folder_id filters by folder (see list_folders); archived=true reads the Archived folder. Read-only.",
+                    "One page of dialogs straight from Telegram (messages.getDialogs), newest first, with unread counts, draft, folder_ids, muted/pinned/archived state and last_message. Cursor pagination: pass next_offset_date/next_offset_id/next_offset_peer from the previous result until is_fully_loaded=true. folder_id filters by folder (see list_folders); archived=true reads the Archived folder. The app-internal virtual Velo-AI dialog (4242424242) is excluded, same as list_chats. Read-only.",
                     props(prop("limit", "integer", "page size, default 50, max 100"),
                             prop("offset_date", "integer", "cursor: next_offset_date of previous page"),
                             prop("offset_id", "integer", "cursor: next_offset_id of previous page"),
@@ -1612,8 +1612,12 @@ public class VeloMcpTools {
         long maxBytes = clampLong(args.optLong("max_bytes", 8388608L),
                 1024, 33554432L);
         long waitMs = clampLong(args.optLong("wait_ms", 45000), 1000, 90000);
+        // velo37: wait_ms must reach the downloader. Before, it only
+        // bounded reading an already-open stream, while the media
+        // route gave up after 1500 ms and answered "downloading".
         Map<String, String> p = parms("account", account, "chat", chatId,
-                "message_id", messageId, "download", "1");
+                "message_id", messageId, "download", "1",
+                "wait_ms", waitMs);
         if (args.optBoolean("thumb", false)) {
             p.put("thumb", "1");
         }
