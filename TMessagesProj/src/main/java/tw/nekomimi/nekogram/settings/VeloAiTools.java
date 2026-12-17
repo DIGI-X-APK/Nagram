@@ -2504,7 +2504,7 @@ public class VeloAiTools {
                 + "app's account table (0.." + (UserConfig.MAX_ACCOUNT_COUNT - 1)
                 + "), NOT positions in this list: slots of removed "
                 + "accounts are empty, so indexes are non-contiguous "
-                + "and logged_in_accounts (" + list.length() + ") is "
+                + "and logged_in_accounts (" + loggedIn + ") is "
                 + "smaller than the highest slot. Always pass the exact "
                 + "account value from this list to other tools. "
                 + "used=true marks the app's Used Accounts "
