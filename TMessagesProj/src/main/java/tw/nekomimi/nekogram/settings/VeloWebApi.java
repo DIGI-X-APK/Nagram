@@ -398,45 +398,7 @@ public class VeloWebApi {
             return transparentPng(session);
         }
         FileLoader loader = FileLoader.getInstance(account);
-        // velo39 ROOT CAUSE of "some photos stuck at 0 bytes forever"
-        // (Anime Illustrations msg 2409): loadMessageForWeb returns
-        // the LOCAL cached message first, whose file_reference may
-        // be expired. FileLoader then asks FileRefController to
-        // refresh it, but that only works when parentObject is a
-        // MessageObject/Message/User/Chat/... it can re-fetch from
-        // (requestReferenceFromServer); a TLRPC.Photo, a Document
-        // or null falls into sendErrorToObject, the operation dies
-        // silently with 0 bytes, and every re-kick repeats it.
-        // Recent media worked only because its reference was still
-        // valid. Fix: always pass a MessageObject parent (photo,
-        // thumb, video, document, voice alike), with peer/dialog
-        // filled from the requested chat when the cached message
-        // lacks them, so the refresh re-fetches this exact message.
-        if (message.dialog_id == 0) {
-            message.dialog_id = chatId;
-        }
-        if (message.peer_id == null) {
-            if (chatId > 0) {
-                TLRPC.TL_peerUser peer = new TLRPC.TL_peerUser();
-                peer.user_id = chatId;
-                message.peer_id = peer;
-            } else {
-                TLRPC.Chat peerChat = MessagesController
-                        .getInstance(account).getChat(-chatId);
-                if (peerChat != null && ChatObject.isChannel(peerChat)) {
-                    TLRPC.TL_peerChannel peer =
-                            new TLRPC.TL_peerChannel();
-                    peer.channel_id = -chatId;
-                    message.peer_id = peer;
-                } else {
-                    TLRPC.TL_peerChat peer = new TLRPC.TL_peerChat();
-                    peer.chat_id = -chatId;
-                    message.peer_id = peer;
-                }
-            }
-        }
-        MessageObject mediaParent =
-                new MessageObject(account, message, false, false);
+
         File file = loader.getPathToAttach(location, true);
         if (file == null || !file.isFile() || file.length() == 0) {
             try {
@@ -574,6 +536,45 @@ public class VeloWebApi {
             }
         }
         FileLoader loader = FileLoader.getInstance(account);
+        // velo39 ROOT CAUSE of "some photos stuck at 0 bytes forever"
+        // (Anime Illustrations msg 2409): loadMessageForWeb returns
+        // the LOCAL cached message first, whose file_reference may
+        // be expired. FileLoader then asks FileRefController to
+        // refresh it, but that only works when parentObject is a
+        // MessageObject/Message/User/Chat/... it can re-fetch from
+        // (requestReferenceFromServer); a TLRPC.Photo, a Document
+        // or null falls into sendErrorToObject, the operation dies
+        // silently with 0 bytes, and every re-kick repeats it.
+        // Recent media worked only because its reference was still
+        // valid. Fix: always pass a MessageObject parent (photo,
+        // thumb, video, document, voice alike), with peer/dialog
+        // filled from the requested chat when the cached message
+        // lacks them, so the refresh re-fetches this exact message.
+        if (message.dialog_id == 0) {
+            message.dialog_id = chatId;
+        }
+        if (message.peer_id == null) {
+            if (chatId > 0) {
+                TLRPC.TL_peerUser peer = new TLRPC.TL_peerUser();
+                peer.user_id = chatId;
+                message.peer_id = peer;
+            } else {
+                TLRPC.Chat peerChat = MessagesController
+                        .getInstance(account).getChat(-chatId);
+                if (peerChat != null && ChatObject.isChannel(peerChat)) {
+                    TLRPC.TL_peerChannel peer =
+                            new TLRPC.TL_peerChannel();
+                    peer.channel_id = -chatId;
+                    message.peer_id = peer;
+                } else {
+                    TLRPC.TL_peerChat peer = new TLRPC.TL_peerChat();
+                    peer.chat_id = -chatId;
+                    message.peer_id = peer;
+                }
+            }
+        }
+        MessageObject mediaParent =
+                new MessageObject(account, message, false, false);
         // velo37: the attach object whose bytes are wanted (photo size,
         // document thumb size, or the document itself). Two candidate
         // paths exist for it: the cache path (where a cacheType=1
