@@ -42,6 +42,11 @@ public class VeloAiMedia {
         public TLRPC.Photo photo;
         public String caption = "";
         public long time;
+        // velo36: sticker-pack metadata (0/"" when unknown).
+        public long packId;
+        public String packTitle = "";
+        public String packShortName = "";
+        public int packIndex = -1;
     }
 
     private static final String FILE_NAME = "velo_ai_media.json";
@@ -87,6 +92,10 @@ public class VeloAiMedia {
                 item.path = o.has("path") ? o.optString("path", null) : null;
                 item.caption = o.optString("caption", "");
                 item.time = o.optLong("time", 0);
+                item.packId = o.optLong("pack_id", 0);
+                item.packTitle = o.optString("pack_title", "");
+                item.packShortName = o.optString("pack_short_name", "");
+                item.packIndex = o.optInt("pack_index", -1);
                 if (o.has("document")) {
                     item.document = deserializeDocument(o.optString("document", ""));
                 }
@@ -117,6 +126,12 @@ public class VeloAiMedia {
                 }
                 o.put("caption", item.caption);
                 o.put("time", item.time);
+                if (item.packId != 0) {
+                    o.put("pack_id", item.packId);
+                    o.put("pack_title", item.packTitle);
+                    o.put("pack_short_name", item.packShortName);
+                    o.put("pack_index", item.packIndex);
+                }
                 String doc = serialize(item.document);
                 if (doc != null) {
                     o.put("document", doc);
@@ -177,13 +192,39 @@ public class VeloAiMedia {
         }
     }
 
-    /** Registers an item and returns it with its new media_id. */
+    /**
+     * Registers an item and returns it with its media_id. velo36: a
+     * Telegram document always gets the SAME media_id ("doc<document_id>")
+     * on every call — search_stickers used to mint a fresh mNNN handle
+     * per search, so the same sticker changed id between calls and
+     * "first sticker of pack X" was not deterministic. Re-registering a
+     * known document refreshes the stored document and returns the
+     * existing item (pack metadata already known is kept).
+     */
     public static synchronized Item register(String kind, String description, String path,
                                              TLRPC.Document document, TLRPC.Photo photo,
                                              String caption) {
         ensureLoaded();
+        if (document != null && document.id != 0) {
+            for (Item existing : items) {
+                if (existing.document != null
+                        && existing.document.id == document.id) {
+                    existing.document = document;
+                    if (kind != null && !kind.isEmpty()) {
+                        existing.kind = kind;
+                    }
+                    if (description != null && !description.isEmpty()) {
+                        existing.description = description;
+                    }
+                    existing.time = System.currentTimeMillis();
+                    save();
+                    return existing;
+                }
+            }
+        }
         Item item = new Item();
-        item.id = "m" + (nextNumber++);
+        item.id = document != null && document.id != 0
+                ? "doc" + document.id : "m" + (nextNumber++);
         item.kind = kind == null ? "file" : kind;
         item.description = description == null ? "" : description;
         item.path = path;
@@ -199,6 +240,20 @@ public class VeloAiMedia {
         return item;
     }
 
+    /** Records sticker-pack metadata on a registered item (velo36). */
+    public static synchronized void setPackInfo(Item item, long packId,
+            String packTitle, String packShortName, int packIndex) {
+        if (item == null) {
+            return;
+        }
+        ensureLoaded();
+        item.packId = packId;
+        item.packTitle = packTitle == null ? "" : packTitle;
+        item.packShortName = packShortName == null ? "" : packShortName;
+        item.packIndex = packIndex;
+        save();
+    }
+
     public static synchronized Item get(String id) {
         ensureLoaded();
         if (id == null) {
@@ -208,6 +263,20 @@ public class VeloAiMedia {
         for (Item item : items) {
             if (item.id.equals(wanted)) {
                 return item;
+            }
+        }
+        // velo36: accept the stable document form even for items that
+        // were registered under an old mNNN handle.
+        if (wanted.startsWith("doc")) {
+            try {
+                long documentId = Long.parseLong(wanted.substring(3));
+                for (Item item : items) {
+                    if (item.document != null
+                            && item.document.id == documentId) {
+                        return item;
+                    }
+                }
+            } catch (NumberFormatException ignored) {
             }
         }
         return null;

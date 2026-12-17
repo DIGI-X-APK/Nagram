@@ -84,6 +84,7 @@ public class VeloWebApi {
         ALLOWED_TOOLS.add("send_sticker");
         ALLOWED_TOOLS.add("send_gif");
         ALLOWED_TOOLS.add("list_recent_stickers");
+        ALLOWED_TOOLS.add("list_sticker_packs");
         ALLOWED_TOOLS.add("list_saved_gifs");
         ALLOWED_TOOLS.add("search_gifs");
         ALLOWED_TOOLS.add("start_bot");
@@ -154,6 +155,7 @@ public class VeloWebApi {
             try {
                 JSONObject err = new JSONObject();
                 err.put("ok", false);
+                err.put("code", "internal_error");
                 err.put("error", e.getMessage() == null ? "failed"
                         : e.getMessage());
                 // Real error status: the laptop adapter treats HTTP
@@ -270,6 +272,7 @@ public class VeloWebApi {
         if (!ALLOWED_TOOLS.contains(name)) {
             JSONObject err = new JSONObject();
             err.put("ok", false);
+            err.put("code", "safety_refused");
             err.put("error", "tool not allowed in web UI: " + name);
             return jsonResponseFor(session, err);
         }
@@ -298,6 +301,8 @@ public class VeloWebApi {
             future.cancel(true);
             result = new JSONObject();
             result.put("ok", false);
+            result.put("code", e instanceof java.util.concurrent.TimeoutException
+                    ? "timeout" : "telegram_error");
             result.put("error", "tool \"" + toolName + "\" failed: "
                     + e.getMessage());
         }
@@ -622,6 +627,8 @@ public class VeloWebApi {
             JSONObject busyBody = new JSONObject();
             busyBody.put("ok", false);
             busyBody.put("error", "media queue is busy; retry");
+            // velo36: precise code (was reported as telegram_error).
+            busyBody.put("code", "media_busy");
             busyBody.put("retry_after", 3);
             busyBody.put("queue", mediaQueueJson());
             VeloHttp.Response busy = VeloHttp.Response.json(
@@ -654,7 +661,14 @@ public class VeloWebApi {
             }
             VeloHttp.Response streamed = growingResponse(
                     session, file, total, mime, disposition);
-            acquired = false;
+            // velo36 LEAK FIX: growingResponse can return a plain error
+            // response (file not on disk yet) with NO stream attached.
+            // The old code marked the slot transferred unconditionally,
+            // so that path leaked the slot forever; after a few such
+            // failures every media request hit "media queue is busy".
+            // Ownership transfers only when a growing stream exists;
+            // otherwise the finally below releases the slot.
+            acquired = !(streamed.stream instanceof GrowingFileInputStream);
             return streamed;
         } finally {
             if (acquired) {
@@ -742,6 +756,19 @@ public class VeloWebApi {
         private long lastLen = -1;
         private long lastGrowthAt = System.currentTimeMillis();
         private boolean closed;
+        // velo36: the media slot is released exactly once, whichever
+        // path ends the stream first (EOF, stall, interrupt, close,
+        // client abort). The old code released only in close(), so a
+        // stream that ended by EOF/stall without close() leaked its
+        // slot, and a double close() inflated the semaphore.
+        private final java.util.concurrent.atomic.AtomicBoolean
+                slotReleased = new java.util.concurrent.atomic.AtomicBoolean(false);
+
+        private void releaseSlotOnce() {
+            if (slotReleased.compareAndSet(false, true)) {
+                MEDIA_SLOTS.release();
+            }
+        }
 
         GrowingFileInputStream(RandomAccessFile raf, long total,
                                long stallTimeoutMs) {
@@ -773,6 +800,7 @@ public class VeloWebApi {
                     }
                 }
                 if (pos >= total) {
+                    releaseSlotOnce();
                     return -1;
                 }
                 if (len != lastLen) {
@@ -780,23 +808,29 @@ public class VeloWebApi {
                     lastGrowthAt = System.currentTimeMillis();
                 } else if (System.currentTimeMillis() - lastGrowthAt
                         > stallTimeoutMs) {
+                    releaseSlotOnce();
                     return -1;
                 }
                 try {
                     Thread.sleep(100);
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
+                    releaseSlotOnce();
                     return -1;
                 }
             }
+            releaseSlotOnce();
             return -1;
         }
 
         @Override
         public void close() throws IOException {
             closed = true;
-            raf.close();
-            MEDIA_SLOTS.release();
+            try {
+                raf.close();
+            } finally {
+                releaseSlotOnce();
+            }
         }
     }
 
@@ -985,9 +1019,9 @@ public class VeloWebApi {
             throws Exception {
         JSONObject err = new JSONObject();
         err.put("ok", false);
-        if (code != null) {
-            err.put("code", code);
-        }
+        // velo36: code is always present (structured errors everywhere).
+        err.put("code", code == null || code.isEmpty()
+                ? "internal_error" : code);
         err.put("error", message);
         // velo35: JSON must live in body, not stream. The MCP in-process
         // caller reads response.body; stream-only JSON parsed as empty

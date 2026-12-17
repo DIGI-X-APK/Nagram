@@ -152,6 +152,7 @@ public class VeloPhoneApi {
 
     private static VeloHttp.Response badAccount() {
         return VeloHttp.Response.error(VeloHttp.Status.BAD_REQUEST,
+                "invalid_arguments",
                 "account is missing or not logged in");
     }
 
@@ -161,8 +162,30 @@ public class VeloPhoneApi {
     }
 
     private static VeloHttp.Response fail(String message) {
+        return fail(null, message);
+    }
+
+    /** velo36: structured {ok:false, error, code} on every failure. */
+    private static VeloHttp.Response fail(String code, String message) {
+        String text = message == null ? "failed" : message;
+        String derived = code;
+        if (derived == null || derived.isEmpty()) {
+            String m = text.toLowerCase(Locale.US);
+            if (m.contains("not visible") || m.contains("not found")) {
+                derived = "not_found";
+            } else if (m.contains("is required") || m.contains("missing")
+                    || m.contains("invalid")) {
+                derived = "invalid_arguments";
+            } else if (m.contains("timeout") || m.contains("timed out")) {
+                derived = "timeout";
+            } else if (m.contains("confirm")) {
+                derived = "safety_refused";
+            } else {
+                derived = "telegram_error";
+            }
+        }
         return VeloHttp.Response.error(VeloHttp.Status.BAD_REQUEST,
-                message == null ? "failed" : message);
+                derived, text);
     }
 
     static int parseInt(String value, int fallback) {
@@ -228,6 +251,8 @@ public class VeloPhoneApi {
         if (dialogId == 0) {
             return null;
         }
+        // velo36: monoforum ids preserved, tt/Bot-API forms normalized.
+        dialogId = normalizeDialogId(account, dialogId);
         MessagesController controller = MessagesController.getInstance(account);
         TLRPC.InputPeer peer = controller.getInputPeer(dialogId);
         if (peer == null || peer instanceof TLRPC.TL_inputPeerEmpty) {
@@ -267,7 +292,8 @@ public class VeloPhoneApi {
             return fail("tool returned nothing");
         }
         if (!result.optBoolean("ok", false)) {
-            return fail(result.optString("error", "failed"));
+            return fail(result.optString("code", "telegram_error"),
+                    result.optString("error", "failed"));
         }
         return ok(result);
     }
@@ -502,6 +528,11 @@ public class VeloPhoneApi {
                 }
                 if (attr instanceof TLRPC.TL_documentAttributeSticker) {
                     o.put("alt", str(attr.alt));
+                    if (attr.stickerset != null) {
+                        o.put("pack_id", attr.stickerset.id);
+                        o.put("pack_short_name",
+                                str(attr.stickerset.short_name));
+                    }
                 }
                 if (attr instanceof TLRPC.TL_documentAttributeAudio) {
                     o.put("title", str(attr.title));
@@ -1474,21 +1505,34 @@ public class VeloPhoneApi {
         if (query.isEmpty()) {
             return fail("q is required");
         }
-        TLRPC.TL_messages_search req = new TLRPC.TL_messages_search();
-        req.q = query;
-        req.filter = new TLRPC.TL_inputMessagesFilterEmpty();
-        req.limit = limit;
-        req.offset_id = offsetId;
+        Sync result;
         if (chatId != 0) {
             TLRPC.InputPeer peer = inputPeer(account, chatId);
             if (peer == null) {
-                return fail("chat is not visible to this account");
+                return fail("not_found",
+                        "chat is not visible to this account");
             }
+            TLRPC.TL_messages_search req = new TLRPC.TL_messages_search();
+            req.q = query;
+            req.filter = new TLRPC.TL_inputMessagesFilterEmpty();
+            req.limit = limit;
+            req.offset_id = offsetId;
             req.peer = peer;
+            // velo36: never send an empty saved-reaction filter.
+            req.saved_reaction = null;
+            result = sendSync(account, req, 25);
         } else {
-            req.peer = new TLRPC.TL_inputPeerEmpty();
+            // velo36: messages.search with empty peer is not global;
+            // messages.searchGlobal is the global API.
+            TLRPC.TL_messages_searchGlobal req =
+                    new TLRPC.TL_messages_searchGlobal();
+            req.q = query;
+            req.filter = new TLRPC.TL_inputMessagesFilterEmpty();
+            req.limit = limit;
+            req.offset_id = offsetId;
+            req.offset_peer = new TLRPC.TL_inputPeerEmpty();
+            result = sendSync(account, req, 25);
         }
-        Sync result = sendSync(account, req, 25);
         if (result.error != null
                 || !(result.response instanceof TLRPC.messages_Messages)) {
             return fail("search failed"
@@ -1916,7 +1960,7 @@ public class VeloPhoneApi {
         if (!validAccount(account)) {
             return badAccount();
         }
-        long chatId = normalizeDialogId(parseLong(request.param("chat"), 0));
+        long chatId = normalizeDialogId(account, parseLong(request.param("chat"), 0));
         if (chatId == 0) {
             return fail("chat is required");
         }
@@ -2003,12 +2047,12 @@ public class VeloPhoneApi {
     /**
      * telegram-tt encodes channel ids as -(10^12+id) in some shapes;
      * this API uses Android dialog ids (-channel_id). Accept both.
+     * velo36: a monoforum dialog id has the same -(10^12+channel_id)
+     * shape and must be preserved, so normalization is account-aware
+     * (see VeloAiTools.normalizeDialogId).
      */
-    private static long normalizeDialogId(long chatId) {
-        if (chatId < -1000000000000L) {
-            return chatId + 1000000000000L;
-        }
-        return chatId;
+    private static long normalizeDialogId(int account, long chatId) {
+        return VeloAiTools.normalizeDialogId(account, chatId);
     }
 
     /**
@@ -2024,7 +2068,7 @@ public class VeloPhoneApi {
         if (!validAccount(account)) {
             return badAccount();
         }
-        long chatId = normalizeDialogId(body.optLong("chat", 0));
+        long chatId = normalizeDialogId(account, body.optLong("chat", 0));
         int messageId = body.optInt("message_id", 0);
         boolean unpin = body.optBoolean("unpin", false);
         if (chatId == 0 || messageId == 0) {
@@ -2074,7 +2118,7 @@ public class VeloPhoneApi {
         if (!validAccount(account)) {
             return badAccount();
         }
-        long chatId = normalizeDialogId(body.optLong("chat", 0));
+        long chatId = normalizeDialogId(account, body.optLong("chat", 0));
         int messageId = body.optInt("message_id", 0);
         if (chatId == 0 || messageId == 0) {
             return fail("chat and message_id are required");
@@ -2412,7 +2456,7 @@ public class VeloPhoneApi {
     // Stickers / GIFs (registered media_id, no preview waiting)
     // ------------------------------------------------------------------
 
-    private static JSONArray registerDocuments(
+    private static JSONArray registerDocuments(int account,
             ArrayList<TLRPC.Document> documents, int limit) throws Exception {
         JSONArray out = new JSONArray();
         if (documents == null) {
@@ -2427,7 +2471,14 @@ public class VeloPhoneApi {
                     VeloAiMedia.describeDocument(document), null, document,
                     null, "");
             JSONObject o = documentMediaJson(document);
+            // velo36: stable doc<document_id> media_id + pack metadata
+            // (title/short_name/index) for deterministic pack order.
             o.put("media_id", item.id);
+            JSONObject pack = VeloAiTools.stickerPackJson(
+                    account, document, item);
+            if (pack != null) {
+                o.put("pack", pack);
+            }
             out.put(o);
         }
         return out;
@@ -2448,15 +2499,8 @@ public class VeloPhoneApi {
             ArrayList<TLRPC.Document> recent = controller.getRecentStickers(
                     MediaDataController.TYPE_IMAGE);
             if (recent == null || recent.isEmpty()) {
-                VeloAiTools.runOnUiAndWait(() -> controller.loadRecents(
-                        MediaDataController.TYPE_IMAGE, false, true, false), 10);
-                long deadline = System.currentTimeMillis() + 4000;
-                while ((recent == null || recent.isEmpty())
-                        && System.currentTimeMillis() < deadline) {
-                    Thread.sleep(150);
-                    recent = controller.getRecentStickers(
-                            MediaDataController.TYPE_IMAGE);
-                }
+                // velo36: direct server fetch (cold false-empty fix).
+                recent = VeloAiTools.fetchRecentStickersDirect(account);
             }
             if (recent != null) {
                 documents.addAll(recent);
@@ -2479,7 +2523,7 @@ public class VeloPhoneApi {
             }
         }
         JSONObject out = new JSONObject();
-        out.put("stickers", registerDocuments(documents, limit));
+        out.put("stickers", registerDocuments(account, documents, limit));
         return ok(out);
     }
 
@@ -2497,14 +2541,7 @@ public class VeloPhoneApi {
                     MediaDataController.getInstance(account);
             ArrayList<TLRPC.Document> saved = controller.getRecentGifs();
             if (saved == null || saved.isEmpty()) {
-                VeloAiTools.runOnUiAndWait(() -> controller.loadRecents(
-                        0, true, true, false), 10);
-                long deadline = System.currentTimeMillis() + 4000;
-                while ((saved == null || saved.isEmpty())
-                        && System.currentTimeMillis() < deadline) {
-                    Thread.sleep(150);
-                    saved = controller.getRecentGifs();
-                }
+                saved = VeloAiTools.fetchSavedGifsDirect(account);
             }
             if (saved != null) {
                 documents.addAll(saved);
@@ -2557,7 +2594,7 @@ public class VeloPhoneApi {
             }
         }
         JSONObject out = new JSONObject();
-        out.put("gifs", registerDocuments(documents, limit));
+        out.put("gifs", registerDocuments(account, documents, limit));
         return ok(out);
     }
 

@@ -496,9 +496,8 @@ public class VeloMcpServer {
         JSONObject text = new JSONObject();
         text.put("ok", false);
         text.put("error", message);
-        if (code != null) {
-            text.put("code", code);
-        }
+        text.put("code", code == null || code.isEmpty()
+                ? "telegram_error" : code);
         JSONObject block = new JSONObject();
         block.put("type", "text");
         block.put("text", text.toString());

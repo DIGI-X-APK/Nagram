@@ -168,10 +168,26 @@ public final class VeloHttp {
         }
 
         public static Response error(Status status, String message) {
+            return error(status, null, message);
+        }
+
+        /** velo36: every error body is {ok:false, error, code}. */
+        public static Response error(Status status, String code,
+                                     String message) {
             try {
                 JSONObject err = new JSONObject();
                 err.put("ok", false);
                 err.put("error", message == null ? "failed" : message);
+                err.put("code", code == null || code.isEmpty()
+                        ? (status == Status.NOT_FOUND ? "not_found"
+                                : status == Status.UNAUTHORIZED
+                                        ? "unauthorized"
+                                        : status == Status.SERVICE_UNAVAILABLE
+                                                ? "unavailable"
+                                                : status == Status.BAD_REQUEST
+                                                        ? "invalid_arguments"
+                                                        : "internal_error")
+                        : code);
                 return json(status, err);
             } catch (Exception e) {
                 return newFixedLengthResponse(status, "text/plain", "error");

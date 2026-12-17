@@ -50,7 +50,11 @@ public class VeloMcpTools {
                     + "phone-side: user/bot = +user_id, basic group = "
                     + "-chat_id, channel/supergroup = -channel_id (NOT the "
                     + "Bot-API -100... form; that form and telegram-tt "
-                    + "-(10^12+id) are accepted and normalized). Empty "
+                    + "-(10^12+id) are accepted and normalized; a "
+                    + "monoforum direct-messages id (same shape, from "
+                    + "chat_info) is preserved verbatim). A t.me link "
+                    + "also works (t.me/<channel>?direct = direct "
+                    + "messages). Empty "
                     + "values and \"this chat\"/\"here\"/\"current\" are "
                     + "refused: the server never guesses a target.";
     private static final String CHAT_ID =
@@ -58,7 +62,10 @@ public class VeloMcpTools {
                     + "group -chat_id, channel/supergroup -channel_id). "
                     + "Alternative: pass chat=exact username instead.";
     private static final String ACCOUNT =
-            "optional logged-in account index (from list_accounts). "
+            "optional logged-in account SLOT index (from "
+                    + "list_accounts; slots are non-contiguous \u2014 "
+                    + "removed accounts leave gaps \u2014 so pass the "
+                    + "exact account value, never a list position). "
                     + "Stateless per request: it selects which account "
                     + "executes THIS call and never switches the account "
                     + "selected on the phone (only switch_account and the "
@@ -76,7 +83,7 @@ public class VeloMcpTools {
         JSONArray tools = new JSONArray();
         try {
             tools.put(def("list_accounts",
-                    "List all logged-in accounts: index, phone, name, and which one is current. Read-only.",
+                    "List all logged-in accounts: account (SLOT index in the app's account table \u2014 non-contiguous, gaps are removed accounts; logged_in_accounts is the count, not the highest slot), phone, name, and which one is current. Pass the exact account/slot value to other tools. Read-only.",
                     props(), req()));
             tools.put(def("current_account",
                     "The currently selected account (index, phone, name, id). Read-only.",
@@ -264,7 +271,7 @@ public class VeloMcpTools {
             tools.put(def("send_sticker",
                     "Send a sticker by media_id (from list_recent_stickers or search results) to an EXPLICITLY named chat. Server-verified for Telegram documents. No default target exists.",
                     props(prop("chat", "string", CHAT),
-                            prop("media_id", "string", "media_id like \"m3\" (required)"),
+                            prop("media_id", "string", "stable media_id like \"doc123456\" from list_sticker_packs/search_stickers/list_recent_stickers (required)"),
                             prop("reply_to", "integer", "optional message id to reply to"),
                             prop("direct", "boolean", "true for a channel direct message (monoforum)"),
                             prop("sender", "string", "with direct=true: sender to reply to (managers only)"),
@@ -318,8 +325,11 @@ public class VeloMcpTools {
                             prop("account", "integer", ACCOUNT)),
                     req("query")));
             tools.put(def("open_chat",
-                    "Open one explicitly named chat on the phone screen (make it visible for screenshots and UI control). Read-only apart from navigation. The chat must be named exactly.",
-                    props(prop("chat", "string", CHAT)),
+                    "Open one explicitly named chat on the phone screen (make it visible for screenshots and UI control). Accepts exact username, numeric dialog id (including a monoforum direct-messages id from chat_info), or a t.me link (t.me/<channel>?direct opens direct messages). direct=true on a channel opens its direct-messages (monoforum) screen. When the show-agent-work setting is off, nothing is opened and the result honestly reports opened=false with screen_state=show_agent_work_off. Read-only apart from navigation.",
+                    props(prop("chat", "string", CHAT),
+                            prop("direct", "boolean", "true to open a channel's direct messages (monoforum) screen"),
+                            prop("sender", "string", "with direct=true: sender thread (managers only)"),
+                            prop("account", "integer", ACCOUNT)),
                     req("chat")));
             tools.put(def("set_profile",
                     "Change the current account's profile. Provide any subset of: first_name/last_name (name), bio, username (without @), photo_path (image path on the phone) or photo_data_base64+photo_file_name. Only provided fields are changed, one server request each; the combined per-field results are returned honestly.",
@@ -360,11 +370,13 @@ public class VeloMcpTools {
                             prop("account", "integer", ACCOUNT)),
                     req()));
             tools.put(def("read_history",
-                    "Fast history page for one chat by dialog id (single messages.getHistory call, text/entities/media metadata only, never media bytes). Newest first. Pagination to the FIRST message: repeat with offset_id = next_offset_id of the previous page until has_more=false. limit default 50, max 100. Works for bot/private chats and public channels not joined. For username addressing or monoforum direct messages use read_messages instead. Read-only.",
+                    "Fast history page for one chat by dialog id (single messages.getHistory call, text/entities/media metadata only, never media bytes). Newest first. Pagination to the FIRST message: repeat with offset_id = next_offset_id of the previous page until has_more=false. limit default 50, max 100. Works for bot/private chats and public channels not joined. A monoforum direct-messages dialog id (from chat_info) is accepted directly, and direct=true on a channel reads its direct messages (sender selects one sender thread for managers). Read-only.",
                     props(prop("chat_id", "integer", CHAT_ID),
                             prop("chat", "string", "alternative to chat_id: " + CHAT),
                             prop("limit", "integer", "page size, default 50, max 100"),
                             prop("offset_id", "integer", "cursor: only messages older than this id (next_offset_id of previous page); omit for newest"),
+                            prop("direct", "boolean", "true to read a channel's direct messages (monoforum)"),
+                            prop("sender", "string", "with direct=true: sender thread (managers only)"),
                             prop("account", "integer", ACCOUNT)),
                     req()));
             tools.put(def("get_message",
@@ -472,11 +484,18 @@ public class VeloMcpTools {
                             prop("account", "integer", ACCOUNT)),
                     req("folder_ids")));
             tools.put(def("search_stickers",
-                    "Search stickers by query/emoji text. Each result has a media_id; send it with send_sticker{chat, media_id, reply_to?}. No preview images in this tool (list_recent_stickers has previews). Read-only.",
+                    "Search stickers by query/emoji text. Each result has a STABLE media_id (doc<document_id>, same on every call), document_id, alt, and pack {id,title,short_name,count,index} when known; send with send_sticker{chat, media_id, reply_to?}. For a whole pack in order use list_sticker_packs. No preview images in this tool (list_recent_stickers has previews). Read-only.",
                     props(prop("query", "string", "search text or emoji (required)"),
                             prop("limit", "integer", "how many, default 24, max 50"),
                             prop("account", "integer", ACCOUNT)),
                     req("query")));
+            tools.put(def("list_sticker_packs",
+                    "List the account's installed sticker packs in pack order. Each pack: id, title, short_name, count, installed/archived/official, and stickers[] in PACK ORDER with stable media_id (doc<document_id>), document_id, pack_index and alt \u2014 so 'send the first sticker of pack X' is stickers[0] deterministically. pack=<title or short_name> returns only that pack. Read-only.",
+                    props(prop("pack", "string", "optional pack title or short_name to return only that pack"),
+                            prop("limit_packs", "integer", "max packs, default 20, max 100"),
+                            prop("limit_stickers", "integer", "max stickers per pack, default 50, max 200"),
+                            prop("account", "integer", ACCOUNT)),
+                    req()));
             tools.put(def("send_media",
                     "Send one media/file to an EXPLICITLY named chat, unified: image (jpg/png by mime_type or file_name) is sent as a photo, everything else as a document; as_document=true forces document. Provide data_base64+file_name (max 32 MiB decoded) OR path of a file already on the phone (any size Telegram accepts). Optional caption and reply_to. Server-verified: returns message_id. No default target exists.",
                     props(prop("chat", "string", CHAT),
@@ -656,7 +675,8 @@ public class VeloMcpTools {
                 args = new JSONObject();
             }
             if (name == null || name.isEmpty()) {
-                return errorResult("tool name is missing");
+                return errorResult("tool name is missing",
+                        "invalid_arguments");
             }
             int account = "wait_changes".equals(name)
                     && args.optInt("account", 0) == -1
@@ -694,9 +714,9 @@ public class VeloMcpTools {
                         ? errorResult(error[0], "telegram_error")
                         : resultToMcp(out.toString());
             }
-            normalizeChatArg(args, "chat");
-            normalizeChatArg(args, "from_chat");
-            normalizeChatArg(args, "to_chat");
+            normalizeChatArg(args, "chat", account);
+            normalizeChatArg(args, "from_chat", account);
+            normalizeChatArg(args, "to_chat", account);
             String internal = internalName(name);
             if (internal == null) {
                 return errorResult("unknown tool: " + name
@@ -720,7 +740,7 @@ public class VeloMcpTools {
                 String decodeError = materializeUpload(args,
                         "send_photo".equals(name) ? "photo.jpg" : "file.bin");
                 if (decodeError != null) {
-                    return errorResult(decodeError);
+                    return errorResult(decodeError, "invalid_arguments");
                 }
             }
 
@@ -762,8 +782,11 @@ public class VeloMcpTools {
             }
             return resultToMcp(resultJson);
         } catch (Exception e) {
-            return errorResult(e.getMessage() == null ? "tool call failed"
-                    : e.getMessage());
+            String message = e.getMessage() == null ? "tool call failed"
+                    : e.getMessage();
+            return errorResult(message,
+                    message.contains("not logged in")
+                            ? "invalid_arguments" : "telegram_error");
         }
     }
 
@@ -821,6 +844,7 @@ public class VeloMcpTools {
                 out.put("ok", !result.optBoolean("isError", true));
                 out.put("error", firstText.isEmpty() ? "tool failed"
                         : firstText);
+                out.put("code", "telegram_error");
             }
             if (images.length() > 0) {
                 out.put("_images", images);
@@ -832,6 +856,7 @@ public class VeloMcpTools {
                 out.put("ok", false);
                 out.put("error", e.getMessage() == null ? "tool failed"
                         : e.getMessage());
+                out.put("code", "telegram_error");
             } catch (Exception ignored) {
             }
             return out;
@@ -923,20 +948,24 @@ public class VeloMcpTools {
         return Math.max(min, Math.min(max, value));
     }
 
-    /** telegram-tt -(10^12+id) and Bot-API -100... -> -channel_id. */
-    private static long normalizeDialogId(long chatId) {
-        return chatId < -1000000000000L ? chatId + 1000000000000L : chatId;
+    /**
+     * telegram-tt -(10^12+id) and Bot-API -100... -> -channel_id, but
+     * a monoforum dialog id (same shape) is preserved (velo36).
+     */
+    private static long normalizeDialogId(int account, long chatId) {
+        return VeloAiTools.normalizeDialogId(account, chatId);
     }
 
     /** Rewrites a numeric chat argument to canonical dialog-id form. */
-    private static void normalizeChatArg(JSONObject args, String key) {
+    private static void normalizeChatArg(JSONObject args, String key,
+                                         int account) {
         String value = args.optString(key, "").trim();
         if (value.isEmpty()) {
             return;
         }
         try {
             long parsed = Long.parseLong(value);
-            long normalized = normalizeDialogId(parsed);
+            long normalized = normalizeDialogId(account, parsed);
             if (normalized != parsed) {
                 args.put(key, String.valueOf(normalized));
             }
@@ -954,7 +983,7 @@ public class VeloMcpTools {
             throws Exception {
         long chatId = args.optLong("chat_id", 0);
         if (chatId != 0) {
-            return normalizeDialogId(chatId);
+            return normalizeDialogId(account, chatId);
         }
         String chat = args.optString("chat", "");
         if (isAmbiguousTarget(chat)) {
@@ -975,7 +1004,7 @@ public class VeloMcpTools {
             return UserConfig.getInstance(account).getClientUserId();
         }
         try {
-            return normalizeDialogId(Long.parseLong(trimmed));
+            return normalizeDialogId(account, Long.parseLong(trimmed));
         } catch (NumberFormatException ignored) {
             // Username: resolve through the proven chat_info tool, which
             // returns the canonical dialog id in "id".
@@ -1021,6 +1050,9 @@ public class VeloMcpTools {
      * Calls one contract endpoint in-process and returns its JSON, or
      * null with error[0] = verbatim endpoint/Telegram error.
      */
+    private static final ThreadLocal<String> LAST_PHONE_ERROR_CODE =
+            new ThreadLocal<>();
+
     private static JSONObject phoneApi(VeloHttp.Method method, String uri,
                                        Map<String, String> parms,
                                        JSONObject body, String[] error)
@@ -1043,6 +1075,8 @@ public class VeloMcpTools {
         if (response.status >= 400 || !parsed.optBoolean("ok", false)) {
             error[0] = parsed.optString("error",
                     "HTTP " + response.status + " from " + uri);
+            LAST_PHONE_ERROR_CODE.set(parsed.optString("code",
+                    "telegram_error"));
             return null;
         }
         return parsed;
@@ -1075,6 +1109,12 @@ public class VeloMcpTools {
                     }
                 }
                 out.put("logged_in_accounts", loggedIn);
+                out.put("account_slots_total", UserConfig.MAX_ACCOUNT_COUNT);
+                out.put("account_slots_note", "account values are SLOT "
+                        + "indexes (0.." + (UserConfig.MAX_ACCOUNT_COUNT - 1)
+                        + "), non-contiguous: logged_in_accounts is the "
+                        + "count of filled slots, not the highest slot. "
+                        + "Use list_accounts for the exact slot values.");
                 out.put("changes_seq", VeloWebEvents.currentSeq());
                 out.put("server_time_ms", System.currentTimeMillis());
                 out.put("note", "account params are stateless per request "
@@ -1100,7 +1140,7 @@ public class VeloMcpTools {
                 }
                 if (args.has("offset_peer")) {
                     p.put("offset_peer", String.valueOf(normalizeDialogId(
-                            args.optLong("offset_peer", 0))));
+                            account, args.optLong("offset_peer", 0))));
                 }
                 if (args.has("folder_id")) {
                     p.put("folder",
@@ -1117,6 +1157,29 @@ public class VeloMcpTools {
                 long chatId = resolveChatId(name, args, account, error);
                 if (chatId == 0) {
                     return errorResult(error[0], "safety_refused");
+                }
+                if (args.optBoolean("direct", false)
+                        || VeloAiTools.isMonoforumDialog(account, chatId)) {
+                    // velo36: monoforum history goes through the proven
+                    // read_messages direct path (the plain history
+                    // endpoint rejected monoforum ids with
+                    // CHAT_ID_INVALID and had no direct flag at all).
+                    JSONObject sub = new JSONObject();
+                    sub.put("chat", String.valueOf(chatId));
+                    sub.put("direct", true);
+                    if (args.has("sender")) {
+                        sub.put("sender", args.optString("sender", ""));
+                    }
+                    sub.put("limit", clampInt(args.optInt("limit", 50), 1, 100));
+                    int before = args.optInt("offset_id",
+                            args.optInt("before_id", 0));
+                    if (before != 0) {
+                        sub.put("before_id", before);
+                    }
+                    sub.put("account", account);
+                    JSONObject parsed = runInternalJson(
+                            "read_messages", sub, account);
+                    return resultToMcp(parsed.toString());
                 }
                 int limit = clampInt(args.optInt("limit", 50), 1, 100);
                 int offsetId = args.optInt("offset_id",
@@ -1396,7 +1459,7 @@ public class VeloMcpTools {
                 if (chatIds != null) {
                     JSONArray normalized = new JSONArray();
                     for (int i = 0; i < chatIds.length(); i++) {
-                        normalized.put(normalizeDialogId(
+                        normalized.put(normalizeDialogId(account,
                                 chatIds.optLong(i, 0)));
                     }
                     body.put("chat_ids", normalized);
@@ -1464,7 +1527,7 @@ public class VeloMcpTools {
                 }
                 if (args.has("chat_id")) {
                     p.put("dialog", String.valueOf(normalizeDialogId(
-                            args.optLong("chat_id", 0))));
+                            account, args.optLong("chat_id", 0))));
                 }
                 out = phoneApi(VeloHttp.Method.GET, "/api/tg/changes",
                         p, null, error);
@@ -1478,8 +1541,12 @@ public class VeloMcpTools {
                         "unknown_tool");
         }
         if (out == null) {
+            String code = LAST_PHONE_ERROR_CODE.get();
+            LAST_PHONE_ERROR_CODE.remove();
             return errorResult(error[0] == null ? name + " failed"
-                    : error[0], "telegram_error");
+                    : error[0],
+                    code == null || code.isEmpty()
+                            ? "telegram_error" : code);
         }
         return resultToMcp(out.toString());
     }
@@ -1491,7 +1558,7 @@ public class VeloMcpTools {
         if (safety != null) {
             return errorResult(safety, "safety_refused");
         }
-        normalizeChatArg(args, "chat");
+        normalizeChatArg(args, "chat", account);
         String decodeError = materializeUpload(args, "file.bin");
         if (decodeError != null) {
             return errorResult(decodeError, "invalid_arguments");
@@ -1719,7 +1786,8 @@ public class VeloMcpTools {
             return "not_found";
         }
         if (response.status == 503) {
-            return "downloading";
+            // velo36: precise code, not telegram_error/downloading.
+            return "media_busy";
         }
         return "telegram_error";
     }
@@ -1833,6 +1901,7 @@ public class VeloMcpTools {
             case "send_photo":
             case "send_file":
             case "list_recent_stickers":
+            case "list_sticker_packs":
             case "list_saved_gifs":
             case "search_gifs":
             case "send_sticker":
@@ -2027,7 +2096,7 @@ public class VeloMcpTools {
         if (shot == null || !shot.isFile()) {
             return errorResult("could not capture the screen (protected "
                     + "screen, navigation failed, or app window not open). "
-                    + "Nothing was sent anywhere.");
+                    + "Nothing was sent anywhere.", "unavailable");
         }
         byte[] bytes = readAll(shot);
         JSONObject text = new JSONObject();
@@ -2035,6 +2104,18 @@ public class VeloMcpTools {
         text.put("screenshot", true);
         text.put("bytes", bytes.length);
         text.put("delivered_to", "MCP caller only");
+        boolean black = VeloAiController.lastScreenshotBlack();
+        text.put("screen_state", black ? "black_frame"
+                : "captured");
+        text.put("capture_attempts",
+                VeloAiController.lastScreenshotAttempts());
+        if (black) {
+            text.put("black_note", "every capture attempt was a black "
+                    + "frame (window not drawn / display off / protected "
+                    + "surface); the image is reported honestly, not "
+                    + "faked \u2014 retry, or wake_screen=true if the "
+                    + "display may be off");
+        }
         text.put("screen_was_off", wakeInfo.optBoolean("screen_was_off"));
         text.put("wake_requested", wakeInfo.optBoolean("wake_requested"));
         text.put("screen_on", wakeInfo.optBoolean("screen_on"));
@@ -2101,7 +2182,8 @@ public class VeloMcpTools {
             photoPath = decodeError == null
                     ? holder.optString("path", "") : "";
             if (decodeError != null) {
-                return errorResult("set_profile photo: " + decodeError);
+                return errorResult("set_profile photo: " + decodeError,
+                        "invalid_arguments");
             }
         }
         if (!photoPath.isEmpty()) {
@@ -2210,6 +2292,7 @@ public class VeloMcpTools {
             parsed = new JSONObject();
             parsed.put("ok", false);
             parsed.put("error", "internal tool returned invalid JSON");
+            parsed.put("code", "internal_error");
             parsed.put("raw", json);
         }
         if (!images.isEmpty()) {
@@ -2258,6 +2341,9 @@ public class VeloMcpTools {
     private static JSONObject resultToMcp(String resultJson) throws Exception {
         JSONObject parsed = new JSONObject(resultJson);
         boolean ok = parsed.optBoolean("ok", false);
+        if (!ok && parsed.optString("code", "").isEmpty()) {
+            parsed.put("code", "telegram_error");
+        }
         JSONObject result = new JSONObject();
         JSONArray content = new JSONArray();
         content.put(textBlock(parsed.toString()));
@@ -2282,7 +2368,13 @@ public class VeloMcpTools {
         content.put(textBlock(resultJson));
         boolean ok = true;
         try {
-            ok = new JSONObject(resultJson).optBoolean("ok", false);
+            JSONObject parsedJson = new JSONObject(resultJson);
+            ok = parsedJson.optBoolean("ok", false);
+            if (!ok && parsedJson.optString("code", "").isEmpty()) {
+                parsedJson.put("code", "telegram_error");
+                resultJson = parsedJson.toString();
+                content.put(0, textBlock(resultJson));
+            }
         } catch (Exception ignored) {
         }
         for (VeloAiController.PendingImage image : images) {
@@ -2359,9 +2451,9 @@ public class VeloMcpTools {
             JSONObject text = new JSONObject();
             text.put("ok", false);
             text.put("error", message == null ? "failed" : message);
-            if (code != null) {
-                text.put("code", code);
-            }
+            // velo36: code is ALWAYS present.
+            text.put("code", code == null || code.isEmpty()
+                    ? "telegram_error" : code);
             JSONObject result = new JSONObject();
             JSONArray content = new JSONArray();
             JSONObject block = new JSONObject();

@@ -146,8 +146,10 @@ public class VeloAiTools {
                         prop("sender", "string", "optional, with direct=true: username or id of the sender to reply to (channel managers only)"),
                         prop("allow_paid_stars", "boolean", "true only if the user explicitly agreed to pay the paid-stars price")),
                     arr("text")));
-            tools.put(function("open_chat", "Open a chat on screen so the user sees it (and screenshots show it). No-op when the show-agent-work setting is off.",
-                    obj(prop("chat", "string", CHAT_ARG)),
+            tools.put(function("open_chat", "Open a chat on screen so the user sees it (and screenshots show it). Accepts a username, numeric dialog id (including a monoforum direct-messages id), or a t.me link (t.me/<channel>?direct opens direct messages). With direct=true on a channel, opens its direct-messages (monoforum) screen. When the show-agent-work setting is off nothing is opened and the result says so (opened=false).",
+                    obj(prop("chat", "string", CHAT_ARG),
+                        prop("direct", "boolean", "true to open a channel's direct messages (monoforum) screen"),
+                        prop("sender", "string", "optional, with direct=true: sender thread (channel managers only)")),
                     arr()));
             tools.put(function("start_bot", "Start (activate) a bot.",
                     obj(prop("username", "string", "bot username without @ (required)"),
@@ -237,6 +239,11 @@ public class VeloAiTools {
                     arr("path")));
             tools.put(function("list_recent_stickers", "List recent stickers; previews are shown to you as images in order.",
                     obj(prop("limit", "integer", "how many, default 12, max 24")),
+                    arr()));
+            tools.put(function("list_sticker_packs", "List the account's installed sticker packs in pack order. Each pack: title, short_name, count, and its stickers in pack order with stable media_id (doc<document_id>), alt emoji and pack_index — so 'the first sticker of pack X' is stickers[0] of that pack, deterministically. Optionally pass pack (title or short_name) to get only that pack, or limit_packs.",
+                    obj(prop("pack", "string", "optional pack title or short_name to return only that pack"),
+                        prop("limit_packs", "integer", "max packs to return, default 20, max 100"),
+                        prop("limit_stickers", "integer", "max stickers per pack, default 50, max 200")),
                     arr()));
             tools.put(function("list_saved_gifs", "List saved GIFs; previews are shown to you as images in order.",
                     obj(prop("limit", "integer", "how many, default 12, max 24")),
@@ -473,6 +480,8 @@ public class VeloAiTools {
                     return sendFile(args, currentAccount);
                 case "list_recent_stickers":
                     return listRecentStickers(args, currentAccount);
+                case "list_sticker_packs":
+                    return listStickerPacks(args, currentAccount);
                 case "list_saved_gifs":
                     return listSavedGifs(args, currentAccount);
                 case "search_gifs":
@@ -530,11 +539,13 @@ public class VeloAiTools {
                 default:
                     return error("unknown tool: " + name);
             }
+        } catch (DialogsNotReadyException e) {
+            return error(e.getMessage(), "dialogs_loading");
         } catch (InterruptedException e) {
             // Stop/deadline interrupt: restore the flag so the agent's
             // next wait/check aborts promptly instead of running on.
             Thread.currentThread().interrupt();
-            return error(INTERRUPTED_ERROR);
+            return error(INTERRUPTED_ERROR, "interrupted");
         } catch (Exception e) {
             return error(e.getMessage() == null ? "failed" : e.getMessage());
         }
@@ -556,14 +567,58 @@ public class VeloAiTools {
     }
 
     private static String error(String message) {
+        return error(message, null);
+    }
+
+    /**
+     * velo36: structured errors everywhere — {ok:false, error, code}.
+     * When no explicit code is given one is derived from the message so
+     * no path returns a bare error string shape again (the MCP layer
+     * used to surface some of these without a code at all).
+     */
+    private static String error(String message, String code) {
         try {
             JSONObject data = new JSONObject();
             data.put("ok", false);
             data.put("error", message == null ? "failed" : message);
+            data.put("code", code == null || code.isEmpty()
+                    ? deriveErrorCode(message) : code);
             return data.toString();
         } catch (Exception e) {
-            return "{\"ok\":false,\"error\":\"failed\"}";
+            return "{\"ok\":false,\"error\":\"failed\",\"code\":\"internal_error\"}";
         }
+    }
+
+    private static String deriveErrorCode(String message) {
+        String m = message == null ? "" : message.toLowerCase(Locale.US);
+        if (m.contains("confirm=true") || m.contains("refused")
+                || m.contains("explicit")) {
+            return "safety_refused";
+        }
+        if (m.contains("not visible") || m.contains("not found")
+                || m.contains("no such") || m.contains("does not exist")) {
+            return "not_found";
+        }
+        if (m.contains("is empty") || m.contains("is missing")
+                || m.contains("is required") || m.contains("unknown tool")
+                || m.contains("not logged in") || m.contains("invalid")) {
+            return "invalid_arguments";
+        }
+        if (m.contains("timed out") || m.contains("timeout")) {
+            return "timeout";
+        }
+        if (m.contains("media queue is busy")) {
+            return "media_busy";
+        }
+        if (m.contains("no recent") || m.contains("no saved")
+                || m.contains("no gifs found") || m.contains("no stickers")) {
+            return "empty";
+        }
+        if (m.contains("not enabled") || m.contains("not open")
+                || m.contains("show-agent-work")) {
+            return "unavailable";
+        }
+        return "telegram_error";
     }
 
     private static int accountFromArgs(JSONObject args, int def) throws Exception {
@@ -639,6 +694,9 @@ public class VeloAiTools {
         // point at the monoforum chat when direct is true; monoForumPeerId
         // is the sender dialog a channel manager is replying to (0 = none).
         boolean direct;
+        // velo36: set when the chat argument itself asked for direct
+        // messages (t.me/<channel>?direct deep link).
+        boolean directRequested;
         long monoForumPeerId;
         TLRPC.InputPeer monoForumPeerInput;
         long sourceChannelId;
@@ -653,6 +711,157 @@ public class VeloAiTools {
         boolean isChannel() {
             return chat != null && ChatObject.isChannel(chat);
         }
+    }
+
+    // ------------------------------------------------------------------
+    // velo36: dialog-id normalization (monoforum-safe).
+    //
+    // A channel's monoforum (direct messages) dialog id is
+    // -(10^12 + channel_id) — exactly the same shape as the telegram-tt
+    // encoding of the channel itself. The old normalization added 10^12
+    // to every id below -10^12, mangling the monoforum id handed out by
+    // chat_info (-1073768912121) into a nonexistent chat
+    // (-73768912121). Normalization must therefore check what the id
+    // actually is on this account: a known monoforum chat (or a channel
+    // whose linked_monoforum_id matches) is preserved verbatim; only an
+    // id that is NOT a monoforum is treated as the tt/Bot-API form.
+    // Decisions are cached per account+id.
+    // ------------------------------------------------------------------
+    private static final java.util.concurrent.ConcurrentHashMap<String, Long>
+            NORMALIZED_ID_CACHE = new java.util.concurrent.ConcurrentHashMap<>();
+
+    public static boolean isMonoforumDialogIdShape(long dialogId) {
+        return dialogId < -1000000000000L;
+    }
+
+    public static long normalizeDialogId(int account, long dialogId) {
+        if (!isMonoforumDialogIdShape(dialogId)) {
+            return dialogId;
+        }
+        String key = account + ":" + dialogId;
+        Long cached = NORMALIZED_ID_CACHE.get(key);
+        if (cached != null) {
+            return cached;
+        }
+        long result = dialogId + 1000000000000L;
+        try {
+            MessagesController controller =
+                    MessagesController.getInstance(account);
+            TLRPC.Chat mono = controller.getChat(-dialogId);
+            if (mono != null && mono.monoforum) {
+                result = dialogId;
+            } else {
+                long channelId = -(dialogId + 1000000000000L);
+                TLRPC.Chat channel = controller.getChat(channelId);
+                if (channel != null
+                        && channel.linked_monoforum_id == -dialogId) {
+                    result = dialogId;
+                } else if (channel == null && mono == null) {
+                    // Cold cache: ask storage, then the server, whether
+                    // a monoforum chat with this exact id exists.
+                    try {
+                        TLRPC.Chat stored = MessagesStorage
+                                .getInstance(account).getChat(-dialogId);
+                        if (stored != null && stored.monoforum) {
+                            result = dialogId;
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                    if (result != dialogId) {
+                        TLObject peer = ensurePeer(account, dialogId);
+                        if (peer instanceof TLRPC.Chat
+                                && ((TLRPC.Chat) peer).monoforum) {
+                            result = dialogId;
+                        }
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        NORMALIZED_ID_CACHE.put(key, result);
+        return result;
+    }
+
+    /** True when this dialog id is a channel monoforum on the account. */
+    public static boolean isMonoforumDialog(int account, long dialogId) {
+        if (!isMonoforumDialogIdShape(dialogId)) {
+            return false;
+        }
+        try {
+            TLRPC.Chat chat = MessagesController.getInstance(account)
+                    .getChat(-dialogId);
+            if (chat != null) {
+                return chat.monoforum;
+            }
+        } catch (Throwable ignored) {
+        }
+        return normalizeDialogId(account, dialogId) == dialogId;
+    }
+
+    /**
+     * velo36: t.me deep links as chat arguments. Recognises
+     * https://t.me/<username>, t.me/<username>?direct (channel direct
+     * messages), tg://resolve?domain=<username>&direct, and returns
+     * {username, direct?1:0}; null when the argument is not a link.
+     * Invite links (t.me/+...) are NOT usernames and return null so
+     * join_chat keeps handling them.
+     */
+    private static String[] parseDeepLink(String chat) {
+        if (chat == null) {
+            return null;
+        }
+        String value = chat.trim();
+        String lower = value.toLowerCase(Locale.US);
+        boolean direct = lower.contains("?direct")
+                || lower.contains("&direct")
+                || lower.contains("direct=1")
+                || lower.contains("direct=true");
+        String username = null;
+        if (lower.startsWith("tg://resolve")) {
+            int at = lower.indexOf("domain=");
+            if (at >= 0) {
+                String rest = value.substring(at + 7);
+                int end = rest.length();
+                for (int i = 0; i < rest.length(); i++) {
+                    char c = rest.charAt(i);
+                    if (c == '&' || c == '?' || c == '/' || c == '#') {
+                        end = i;
+                        break;
+                    }
+                }
+                username = rest.substring(0, end);
+            }
+        } else {
+            String rest = null;
+            if (lower.startsWith("https://t.me/")) {
+                rest = value.substring(13);
+            } else if (lower.startsWith("http://t.me/")) {
+                rest = value.substring(12);
+            } else if (lower.startsWith("t.me/")) {
+                rest = value.substring(5);
+            } else if (lower.startsWith("https://telegram.me/")) {
+                rest = value.substring(20);
+            }
+            if (rest != null) {
+                int end = rest.length();
+                for (int i = 0; i < rest.length(); i++) {
+                    char c = rest.charAt(i);
+                    if (c == '/' || c == '?' || c == '#' || c == '&') {
+                        end = i;
+                        break;
+                    }
+                }
+                username = rest.substring(0, end);
+            }
+        }
+        if (username == null || username.isEmpty()
+                || username.startsWith("+")
+                || username.equalsIgnoreCase("joinchat")
+                || username.equalsIgnoreCase("addstickers")
+                || !username.matches("[A-Za-z0-9_]{3,}")) {
+            return null;
+        }
+        return new String[]{username, direct ? "1" : "0"};
     }
 
     private static Resolved resolveChat(int account, String chat) throws Exception {
@@ -683,10 +892,20 @@ public class VeloAiTools {
         if (chat.startsWith("@")) {
             chat = chat.substring(1);
         }
+        // velo36: t.me/<username>[?direct] deep links.
+        boolean directRequested = false;
+        String[] deepLink = parseDeepLink(chat);
+        if (deepLink != null) {
+            chat = deepLink[0];
+            directRequested = "1".equals(deepLink[1]);
+        }
         MessagesController controller = MessagesController.getInstance(account);
         Resolved r = new Resolved();
+        r.directRequested = directRequested;
         if (chat.matches("-?\\d+")) {
-            r.dialogId = Long.parseLong(chat);
+            // velo36: monoforum ids (-(10^12+channel_id)) are preserved;
+            // only non-monoforum tt/Bot-API forms are normalized.
+            r.dialogId = normalizeDialogId(account, Long.parseLong(chat));
             if (VeloAiDialog.isVeloAiDialog(r.dialogId)) {
                 r.title = "Velo-AI";
                 r.type = "bot";
@@ -698,6 +917,22 @@ public class VeloAiTools {
                 // Load this one from the account's own database or the
                 // server instead of refusing the chat.
                 ensurePeer(account, r.dialogId);
+            }
+            if (controller.getUserOrChat(r.dialogId) == null
+                    && isMonoforumDialogIdShape(r.dialogId)) {
+                // Monoforum chat not cached: derive it from its channel
+                // (monoforum id = 10^12 + channel_id) via getFullChannel.
+                long channelId = -(r.dialogId + 1000000000000L);
+                ensurePeer(account, -channelId);
+                TLRPC.Chat channel = controller.getChat(channelId);
+                if (channel != null) {
+                    MonoInfo info = monoInfo(account, channel, true);
+                    if (info.monoChat != null
+                            && info.monoId == -r.dialogId) {
+                        NORMALIZED_ID_CACHE.put(
+                                account + ":" + r.dialogId, r.dialogId);
+                    }
+                }
             }
             if (controller.getUserOrChat(r.dialogId) == null) {
                 throw new Exception("chat " + chat + " is not visible to this account");
@@ -717,6 +952,7 @@ public class VeloAiTools {
             if (r.inputPeer == null) {
                 throw new Exception("could not open chat @" + chat);
             }
+            r.directRequested = directRequested;
             return r;
         } else if (cached instanceof TLRPC.Chat) {
             r.chat = (TLRPC.Chat) cached;
@@ -727,6 +963,7 @@ public class VeloAiTools {
             if (r.inputPeer == null) {
                 throw new Exception("could not open chat @" + chat);
             }
+            r.directRequested = directRequested;
             return r;
         }
         TLRPC.TL_contacts_resolveUsername req = new TLRPC.TL_contacts_resolveUsername();
@@ -792,6 +1029,7 @@ public class VeloAiTools {
         } else {
             throw new Exception("username @" + chat + " is not a user or chat");
         }
+        r.directRequested = directRequested;
         return r;
     }
 
@@ -827,7 +1065,7 @@ public class VeloAiTools {
     // parallel caller. The load itself runs on a background thread, so
     // a slow first load for one account never blocks commands for other
     // accounts; callers wait only a bounded time for the shared load.
-    private static final java.util.concurrent.ConcurrentHashMap<Integer,
+    private static final java.util.concurrent.ConcurrentHashMap<String,
             java.util.concurrent.CompletableFuture<Void>>
             WEB_DIALOGS_LOADING = new java.util.concurrent.ConcurrentHashMap<>();
     private static final java.util.concurrent.ConcurrentHashMap<Integer, Long>
@@ -839,31 +1077,41 @@ public class VeloAiTools {
                 return t;
             });
 
-    /** Loads this account's dialog list into memory if it is not there yet. */
-    public static void ensureDialogsLoaded(int account, int folderId) {
+    /**
+     * Loads this account's dialog list into memory if it is not there
+     * yet. Returns true when dialogs are present afterwards.
+     *
+     * velo36 root-cause fix: the old version waited at most 4000 ms for
+     * a load that itself waits up to 6 s (storage) + 9 s (network), so
+     * the FIRST list_chats/search_chats on a cold non-selected account
+     * always timed out at ~4 s and reported an empty list with ok:true
+     * (while get_dialogs_page, a direct server call, saw the chats,
+     * including the 777000 service chat). Now the caller waits for the
+     * shared load to actually finish (bounded, polling so a fast load
+     * returns fast), the load is keyed per account+folder, and
+     * {@link #dialogsForTool} falls back to the server page when local
+     * state is still empty \u2014 never a false empty.
+     */
+    public static boolean ensureDialogsLoaded(int account, int folderId) {
         try {
             MessagesController controller = MessagesController.getInstance(account);
             if (!controller.getDialogs(folderId).isEmpty()) {
-                return;
+                return true;
             }
+            String loadKey = account + ":" + folderId;
             java.util.concurrent.CompletableFuture<Void> mine =
                     new java.util.concurrent.CompletableFuture<>();
             java.util.concurrent.CompletableFuture<Void> existing =
-                    WEB_DIALOGS_LOADING.putIfAbsent(account, mine);
+                    WEB_DIALOGS_LOADING.putIfAbsent(loadKey, mine);
             java.util.concurrent.CompletableFuture<Void> load =
                     existing != null ? existing : mine;
             if (existing == null) {
                 DIALOG_LOAD_POOL.execute(() -> {
                     try {
-                        // 1) The account's own SQLite cache. This is what
-                        //    the phone shows after a restart, and it works
-                        //    for every account.
+                        ApplicationLoader.ensureAccountLoaded(account);
                         MessagesStorage.getInstance(account).getDialogs(
                                 folderId, 0, 100, folderId == 0);
                         waitForDialogs(controller, folderId, 6000);
-                        // 2) Only if the cache is really empty (brand-new
-                        //    account), ask the server, at most once a
-                        //    minute per account.
                         if (controller.getDialogs(folderId).isEmpty()) {
                             Long tried = WEB_DIALOGS_NETWORK_TRIED.get(account);
                             if (tried == null
@@ -877,23 +1125,106 @@ public class VeloAiTools {
                     } catch (Throwable e) {
                         FileLog.e(e);
                     } finally {
-                        WEB_DIALOGS_LOADING.remove(account, mine);
+                        WEB_DIALOGS_LOADING.remove(loadKey, mine);
                         mine.complete(null);
                     }
                 });
             }
-            // Bounded wait on the shared load: storage loads normally
-            // finish well inside this; a stuck network load must not
-            // hold a command thread (the load keeps running and the
-            // next request sees the result).
-            try {
-                load.get(4000, TimeUnit.MILLISECONDS);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-            } catch (Throwable ignored) {
+            long deadline = System.currentTimeMillis() + 16000;
+            while (System.currentTimeMillis() < deadline) {
+                if (!controller.getDialogs(folderId).isEmpty()) {
+                    return true;
+                }
+                if (load.isDone()) {
+                    break;
+                }
+                try {
+                    load.get(200, TimeUnit.MILLISECONDS);
+                } catch (java.util.concurrent.TimeoutException ignored) {
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    break;
+                } catch (Throwable ignored) {
+                    break;
+                }
             }
+            return !controller.getDialogs(folderId).isEmpty();
         } catch (Throwable e) {
             FileLog.e(e);
+            return false;
+        }
+    }
+
+    /** True while a dialog load for this account+folder is in flight. */
+    public static boolean dialogsLoading(int account, int folderId) {
+        java.util.concurrent.CompletableFuture<Void> load =
+                WEB_DIALOGS_LOADING.get(account + ":" + folderId);
+        return load != null && !load.isDone();
+    }
+
+    /**
+     * The one dialog source list_chats and search_chats share (velo36):
+     * local dialogs after a proper load wait; if local state is still
+     * empty, the same server page get_dialogs_page uses
+     * (messages.getDialogs), so both tools agree \u2014 including the
+     * Telegram service chat 777000 \u2014 and a cold account never
+     * reports a false empty. Throws DialogsNotReadyException only when
+     * neither source can answer yet.
+     */
+    private static ArrayList<TLRPC.Dialog> dialogsForTool(
+            int account, int folderId) throws Exception {
+        boolean ready = ensureDialogsLoaded(account, folderId);
+        ArrayList<TLRPC.Dialog> local = new ArrayList<>(
+                MessagesController.getInstance(account).getDialogs(folderId));
+        if (ready && !local.isEmpty()) {
+            return local;
+        }
+        TLRPC.TL_messages_getDialogs req = new TLRPC.TL_messages_getDialogs();
+        req.folder_id = folderId;
+        req.offset_date = 0;
+        req.offset_id = 0;
+        req.offset_peer = new TLRPC.TL_inputPeerEmpty();
+        req.limit = 100;
+        req.hash = 0;
+        if (folderId != 0) {
+            req.flags |= 2; // folder_id present (FLAG_1)
+        }
+        SyncResult result = sendSync(account, req, 25);
+        if (result.error == null
+                && result.response instanceof TLRPC.messages_Dialogs) {
+            TLRPC.messages_Dialogs page =
+                    (TLRPC.messages_Dialogs) result.response;
+            MessagesController controller =
+                    MessagesController.getInstance(account);
+            controller.putUsers(page.users, false);
+            controller.putChats(page.chats, false);
+            ArrayList<TLRPC.Dialog> dialogs = new ArrayList<>();
+            for (TLRPC.Dialog dialog : page.dialogs) {
+                DialogObject.initDialog(dialog);
+                if (dialog.id == 0 && dialog.peer != null) {
+                    dialog.id = DialogObject.getPeerDialogId(dialog.peer);
+                }
+                if (dialog.id != 0) {
+                    dialogs.add(dialog);
+                }
+            }
+            return dialogs;
+        }
+        if (!local.isEmpty()) {
+            return local;
+        }
+        throw new DialogsNotReadyException(
+                "dialogs for account " + account + " are still loading"
+                        + (result.error != null
+                                ? " (server: " + result.error.text + ")"
+                                : "")
+                        + "; retry in a few seconds");
+    }
+
+    /** Marker so execute() can return code=dialogs_loading. */
+    private static class DialogsNotReadyException extends Exception {
+        DialogsNotReadyException(String message) {
+            super(message);
         }
     }
 
@@ -1343,7 +1674,9 @@ public class VeloAiTools {
      */
     private static Resolved resolveDirectTarget(int account, Resolved r,
                                                 JSONObject args) throws Exception {
-        boolean direct = args.optBoolean("direct", false);
+        // velo36: a t.me/<channel>?direct deep link counts as direct=true.
+        boolean direct = args.optBoolean("direct", false)
+                || r.directRequested;
         String sender = args.optString("sender", "").trim();
         if (r.isVeloAi()) {
             if (direct) {
@@ -2068,6 +2401,12 @@ public class VeloAiTools {
             }
             JSONObject o = new JSONObject();
             o.put("account", a);
+            // velo36: "account" is a SLOT index in the app's account
+            // table, not a position in this list. Slots of removed
+            // accounts stay empty, so indexes are non-contiguous while
+            // the logged-in count is smaller. Pass the slot value
+            // itself as the account parameter of other tools.
+            o.put("slot", a);
             o.put("phone", config.getClientPhone());
             TLRPC.User self = config.getCurrentUser();
             o.put("name", self == null ? "" : userName(self));
@@ -2075,7 +2414,18 @@ public class VeloAiTools {
             o.put("current", a == UserConfig.selectedAccount);
             list.put(o);
         }
-        return ok("accounts", list);
+        JSONObject data = new JSONObject();
+        data.put("accounts", list);
+        data.put("logged_in_accounts", list.length());
+        data.put("account_slots_total", UserConfig.MAX_ACCOUNT_COUNT);
+        data.put("note", "account/slot values are slot indexes in the "
+                + "app's account table (0.." + (UserConfig.MAX_ACCOUNT_COUNT - 1)
+                + "), NOT positions in this list: slots of removed "
+                + "accounts are empty, so indexes are non-contiguous "
+                + "and logged_in_accounts (" + list.length() + ") is "
+                + "smaller than the highest slot. Always pass the exact "
+                + "account value from this list to other tools.");
+        return ok(data);
     }
 
     private static String switchAccount(JSONObject args) throws Exception {
@@ -2117,9 +2467,8 @@ public class VeloAiTools {
         boolean unreadOnly = args.optBoolean("unread_only", false);
         // velo30: the browser asks for any account, not only the one the
         // phone UI selected. Load that account's dialogs on demand.
-        ensureDialogsLoaded(account, Math.max(0, folderId));
-        ArrayList<TLRPC.Dialog> dialogs = new ArrayList<>(
-                MessagesController.getInstance(account).getDialogs(folderId));
+        ArrayList<TLRPC.Dialog> dialogs =
+                dialogsForTool(account, Math.max(0, folderId));
         JSONArray list = new JSONArray();
         int n = 0;
         int skipped = 0;
@@ -2359,13 +2708,34 @@ public class VeloAiTools {
     }
 
     private static String openChat(JSONObject args, int account) throws Exception {
-        Resolved r = resolveChatOrCurrent(account, args.optString("chat", ""));
+        Resolved base = resolveChatOrCurrent(account, args.optString("chat", ""));
+        // velo36: open_chat honours direct=true, a monoforum dialog id,
+        // and t.me/<channel>?direct deep links (all resolve to the
+        // monoforum dialog before navigating).
+        Resolved r = resolveDirectTarget(account, base, args);
         JSONObject data = new JSONObject();
         data.put("chat", r.title);
         data.put("chat_id", r.dialogId);
+        if (r.direct) {
+            data.put("direct", true);
+            if (r.sourceChannelId != 0) {
+                data.put("channel_id", -r.sourceChannelId);
+            }
+        }
         if (VeloAiDialog.isChatVisiblyOpen(r.dialogId)) {
             data.put("opened", true);
             data.put("already_open", true);
+            data.put("screen_state", "chat_open");
+            return ok(data);
+        }
+        if (!VeloAiConfig.isShowAgentWork()) {
+            // Honest structured no-op: never claim navigation happened.
+            data.put("opened", false);
+            data.put("screen_state", "show_agent_work_off");
+            data.put("note", "show-agent-work setting is off, so the "
+                    + "chat was not opened on screen; the chat itself "
+                    + "resolved fine (chat_id above) and read/send tools "
+                    + "work without opening it");
             return ok(data);
         }
         String error = VeloAiDialog.openChatVisibly(account, r.dialogId);
@@ -2374,10 +2744,10 @@ public class VeloAiTools {
         }
         boolean opened = VeloAiDialog.isChatVisiblyOpen(r.dialogId);
         data.put("opened", opened);
+        data.put("screen_state", opened ? "chat_open" : "not_confirmed");
         if (!opened) {
-            data.put("note", VeloAiConfig.isShowAgentWork()
-                    ? "chat was presented but is not confirmed on top yet"
-                    : "show-agent-work setting is off, so the chat was not opened on screen");
+            data.put("note",
+                    "chat was presented but is not confirmed on top yet");
         }
         return ok(data);
     }
@@ -2480,25 +2850,61 @@ public class VeloAiTools {
 
     private static String searchMessages(JSONObject args, int account) throws Exception {
         String query = args.getString("query");
-        TLRPC.TL_messages_search req = new TLRPC.TL_messages_search();
-        req.q = query;
-        req.filter = new TLRPC.TL_inputMessagesFilterEmpty();
-        req.limit = 20;
-        if (args.has("chat") && !args.optString("chat", "").isEmpty()) {
-            Resolved r = resolveChatOrCurrent(account, args.optString("chat", ""));
+        int limit = Math.max(1, Math.min(100, args.optInt("limit", 20)));
+        boolean inChat = args.has("chat")
+                && !args.optString("chat", "").isEmpty();
+        Resolved r = null;
+        TLRPC.messages_Messages messages;
+        if (inChat) {
+            r = resolveChatOrCurrent(account, args.optString("chat", ""));
             if (r.isVeloAi()) {
                 return error("cannot search the Velo-AI chat on the server; it is local only");
             }
+            r = resolveDirectTarget(account, r, args);
+            TLRPC.TL_messages_search req = new TLRPC.TL_messages_search();
+            req.q = query;
+            req.filter = new TLRPC.TL_inputMessagesFilterEmpty();
+            req.limit = limit;
             req.peer = r.inputPeer;
+            // velo36: saved_reaction is initialised to an empty vector,
+            // and the serializer sets FLAG_3 whenever it is non-null.
+            // An empty saved-reaction filter must not be sent.
+            req.saved_reaction = null;
+            SyncResult result = sendSync(account, req, 25);
+            if (result.error != null
+                    || !(result.response instanceof TLRPC.messages_Messages)) {
+                return error("search failed"
+                        + (result.error != null ? ": " + result.error.text : ""));
+            }
+            messages = (TLRPC.messages_Messages) result.response;
+            if (messages.messages.isEmpty()) {
+                // velo36: server search does not index everything (bot
+                // commands like /start, very recent messages). Fall
+                // back to a bounded history scan so a match that
+                // read_messages can see is never reported as absent.
+                ArrayList<TLRPC.Message> scanned =
+                        scanHistoryForText(account, r, query, limit);
+                if (!scanned.isEmpty()) {
+                    messages.messages.addAll(scanned);
+                }
+            }
         } else {
-            req.peer = new TLRPC.TL_inputPeerEmpty();
+            // velo36: messages.search with an empty peer is NOT a
+            // global search; the global API is messages.searchGlobal.
+            TLRPC.TL_messages_searchGlobal req =
+                    new TLRPC.TL_messages_searchGlobal();
+            req.q = query;
+            req.filter = new TLRPC.TL_inputMessagesFilterEmpty();
+            req.limit = limit;
+            req.offset_peer = new TLRPC.TL_inputPeerEmpty();
+            SyncResult result = sendSync(account, req, 25);
+            if (result.error != null
+                    || !(result.response instanceof TLRPC.messages_Messages)) {
+                return error("search failed"
+                        + (result.error != null ? ": " + result.error.text : ""));
+            }
+            messages = (TLRPC.messages_Messages) result.response;
         }
-        SyncResult result = sendSync(account, req, 25);
-        if (result.error != null || !(result.response instanceof TLRPC.messages_Messages)) {
-            return error("search failed"
-                    + (result.error != null ? ": " + result.error.text : ""));
-        }
-        TLRPC.messages_Messages messages = (TLRPC.messages_Messages) result.response;
         MessagesController.getInstance(account).putUsers(messages.users, false);
         MessagesController.getInstance(account).putChats(messages.chats, false);
         HashMap<Long, TLRPC.User> users = new HashMap<>();
@@ -2510,14 +2916,80 @@ public class VeloAiTools {
             chats.put(c.id, c);
         }
         JSONArray list = new JSONArray();
+        HashSet<String> seen = new HashSet<>();
         for (TLRPC.Message m : messages.messages) {
+            long did = m.peer_id == null
+                    ? (r == null ? 0 : r.dialogId)
+                    : DialogObject.getPeerDialogId(m.peer_id);
+            if (!seen.add(did + ":" + m.id)) {
+                continue;
+            }
             JSONObject o = messageJson(m, users, chats);
-            long did = DialogObject.getPeerDialogId(m.peer_id);
             o.put("chat", chatTitle(account, did));
             o.put("chat_id", did);
             list.put(o);
+            if (list.length() >= limit) {
+                break;
+            }
         }
-        return ok("results", list);
+        JSONObject data = new JSONObject();
+        data.put("results", list);
+        data.put("query", query);
+        data.put("scope", inChat ? "chat" : "global");
+        if (r != null) {
+            data.put("chat_id", r.dialogId);
+        }
+        return ok(data);
+    }
+
+    /**
+     * Bounded in-chat history scan (newest first, up to ~1000 messages)
+     * for a case-insensitive substring. Used only when server search
+     * returned nothing, so its cost is paid only on a would-be false
+     * empty.
+     */
+    private static ArrayList<TLRPC.Message> scanHistoryForText(
+            int account, Resolved r, String query, int limit) {
+        ArrayList<TLRPC.Message> found = new ArrayList<>();
+        String needle = query.toLowerCase(Locale.US).trim();
+        if (needle.isEmpty() || r.inputPeer == null) {
+            return found;
+        }
+        int offsetId = 0;
+        for (int page = 0; page < 10 && found.size() < limit; page++) {
+            TLRPC.TL_messages_getHistory req =
+                    new TLRPC.TL_messages_getHistory();
+            req.peer = r.inputPeer;
+            req.offset_id = offsetId;
+            req.limit = 100;
+            SyncResult result = sendSync(account, req, 25);
+            if (result.error != null
+                    || !(result.response instanceof TLRPC.messages_Messages)) {
+                break;
+            }
+            TLRPC.messages_Messages messages =
+                    (TLRPC.messages_Messages) result.response;
+            if (messages.messages.isEmpty()) {
+                break;
+            }
+            int oldest = 0;
+            for (TLRPC.Message m : messages.messages) {
+                if (oldest == 0 || m.id < oldest) {
+                    oldest = m.id;
+                }
+                String text = m.message == null ? "" : m.message;
+                if (text.toLowerCase(Locale.US).contains(needle)
+                        && found.size() < limit) {
+                    found.add(m);
+                }
+            }
+            if (oldest <= 1 || oldest == offsetId
+                    || messages.messages.size() < 100) {
+                break;
+            }
+            offsetId = oldest;
+        }
+        return found;
     }
 
     private static String searchChats(JSONObject args, int account) throws Exception {
@@ -2525,9 +2997,7 @@ public class VeloAiTools {
         if (query.startsWith("@")) {
             query = query.substring(1);
         }
-        ensureDialogsLoaded(account, 0);
-        ArrayList<TLRPC.Dialog> dialogs = new ArrayList<>(
-                MessagesController.getInstance(account).getDialogs(0));
+        ArrayList<TLRPC.Dialog> dialogs = dialogsForTool(account, 0);
         JSONArray list = new JSONArray();
         for (TLRPC.Dialog d : dialogs) {
             if (list.length() >= 10) {
@@ -2552,7 +3022,8 @@ public class VeloAiTools {
                 list.put(o);
             }
         }
-        if (list.length() == 0) {
+        int dialogTotal = dialogs.size();
+        if (list.length() == 0 && !query.isEmpty()) {
             // Not in dialogs: try resolving it as a username directly.
             try {
                 Resolved r = resolveChat(account, query);
@@ -2564,7 +3035,10 @@ public class VeloAiTools {
             } catch (Exception ignored) {
             }
         }
-        return ok("chats", list);
+        JSONObject data = new JSONObject();
+        data.put("chats", list);
+        data.put("dialogs_searched", dialogTotal);
+        return ok(data);
     }
 
     /**
@@ -2574,6 +3048,21 @@ public class VeloAiTools {
      * usable in read_messages/get_chat_info/open_chat, including reading
      * a non-joined public channel by its access_hash.
      */
+    private static TLRPC.TL_contacts_found contactsSearch(int account,
+            String query, int limit, boolean broadcasts, boolean bots) {
+        TLRPC.TL_contacts_search req = new TLRPC.TL_contacts_search();
+        req.q = query;
+        req.limit = limit;
+        req.broadcasts = broadcasts;
+        req.bots = bots;
+        SyncResult result = sendSync(account, req, 25);
+        if (result.error != null
+                || !(result.response instanceof TLRPC.TL_contacts_found)) {
+            return null;
+        }
+        return (TLRPC.TL_contacts_found) result.response;
+    }
+
     private static String searchGlobal(JSONObject args, int account) throws Exception {
         String query = args.getString("query").trim();
         if (query.startsWith("@")) {
@@ -2583,17 +3072,30 @@ public class VeloAiTools {
             return error("query is empty");
         }
         int limit = Math.max(1, Math.min(50, args.optInt("limit", 20)));
-        TLRPC.TL_contacts_search req = new TLRPC.TL_contacts_search();
-        req.q = query;
-        req.limit = limit;
-        req.broadcasts = args.optBoolean("broadcasts", false);
-        req.bots = args.optBoolean("bots", false);
-        SyncResult result = sendSync(account, req, 25);
-        if (result.error != null || !(result.response instanceof TLRPC.TL_contacts_found)) {
-            return error("global search failed"
-                    + (result.error != null ? ": " + result.error.text : ""));
+        boolean wantBroadcasts = args.optBoolean("broadcasts", false);
+        boolean wantBots = args.optBoolean("bots", false);
+        TLRPC.TL_contacts_found found = contactsSearch(
+                account, query, limit, wantBroadcasts, wantBots);
+        if (found == null) {
+            return error("global search failed");
         }
-        TLRPC.TL_contacts_found found = (TLRPC.TL_contacts_found) result.response;
+        boolean retriedUnfiltered = false;
+        if ((wantBroadcasts || wantBots)
+                && found.my_results.isEmpty() && found.results.isEmpty()) {
+            // velo36: Telegram's filtered contacts.search returns an
+            // empty set for some generic queries (e.g. q="bot",
+            // bots=true) even though matches exist. Retry unfiltered
+            // and filter client-side below instead of reporting a
+            // false empty.
+            TLRPC.TL_contacts_found retry = contactsSearch(
+                    account, query, Math.max(limit, 50), false, false);
+            if (retry != null
+                    && (!retry.my_results.isEmpty()
+                            || !retry.results.isEmpty())) {
+                found = retry;
+                retriedUnfiltered = true;
+            }
+        }
         MessagesController controller = MessagesController.getInstance(account);
         controller.putUsers(found.users, false);
         controller.putChats(found.chats, false);
@@ -2630,6 +3132,12 @@ public class VeloAiTools {
                 if (user == null) {
                     continue;
                 }
+                if (retriedUnfiltered && wantBots && !user.bot) {
+                    continue;
+                }
+                if (retriedUnfiltered && wantBroadcasts) {
+                    continue;
+                }
                 o.put("type", user.bot ? "bot" : "user");
                 o.put("title", userName(user));
                 String username = UserObject.getPublicUsername(user);
@@ -2654,6 +3162,13 @@ public class VeloAiTools {
                 if (chat == null) {
                     continue;
                 }
+                if (retriedUnfiltered && wantBots) {
+                    continue;
+                }
+                if (retriedUnfiltered && wantBroadcasts
+                        && !(ChatObject.isChannel(chat) && !chat.megagroup)) {
+                    continue;
+                }
                 o.put("type", ChatObject.isChannel(chat)
                         ? (chat.megagroup ? "supergroup" : "channel") : "group");
                 o.put("title", chat.title == null ? "" : chat.title);
@@ -2674,6 +3189,15 @@ public class VeloAiTools {
         JSONObject data = new JSONObject();
         data.put("query", query);
         data.put("results", list);
+        if (retriedUnfiltered) {
+            data.put("filtered_retry", true);
+        }
+        if (list.length() == 0) {
+            data.put("empty_note", "Telegram returned no public matches "
+                    + "for this query/filter; very generic queries are "
+                    + "sometimes suppressed by the server \u2014 try a "
+                    + "more specific name or username");
+        }
         data.put("note", "dialog_id works directly in read_messages/get_chat_info/"
                 + "open_chat/join_chat; description and direct-messages info via get_chat_info. "
                 + "Usernames/titles/member counts above are verbatim server data: "
@@ -4031,7 +4555,12 @@ public class VeloAiTools {
             registered.add(item);
             JSONObject o = new JSONObject();
             o.put("media_id", item.id);
+            o.put("document_id", document.id);
             o.put("kind", kind);
+            JSONObject pack = stickerPackJson(account, document, item);
+            if (pack != null) {
+                o.put("pack", pack);
+            }
             if (!item.description.isEmpty()) {
                 o.put("description", item.description);
             }
@@ -4055,15 +4584,28 @@ public class VeloAiTools {
                 }
             }
         }
-        long overallDeadline = System.currentTimeMillis() + 20000;
+        // velo36: the old ~20 s preview budget WAS the search_gifs
+        // 20.8 s latency. Stripped (inline) thumbnails decode instantly
+        // and are tried before waiting; the total wait budget is now
+        // 6 s, and items without a preview still report preview:false
+        // honestly instead of holding the whole call hostage.
+        long overallDeadline = System.currentTimeMillis() + 6000;
         for (int i = 0; i < registered.size(); i++) {
             VeloAiMedia.Item item = registered.get(i);
             File preview = thumbFile(account, item.document);
             String source = preview != null ? "thumb" : null;
             if (preview == null) {
+                preview = strippedPreviewFile(item.document);
+                if (preview != null && isDecodableImage(preview)) {
+                    source = "stripped_thumb";
+                } else {
+                    preview = null;
+                }
+            }
+            if (preview == null) {
                 long remaining = overallDeadline - System.currentTimeMillis();
                 int itemsLeft = registered.size() - i;
-                long slice = Math.max(1200, remaining / Math.max(1, itemsLeft));
+                long slice = Math.max(400, remaining / Math.max(1, itemsLeft));
                 long itemDeadline = Math.min(overallDeadline,
                         System.currentTimeMillis() + slice);
                 while (preview == null && System.currentTimeMillis() < itemDeadline) {
@@ -4283,23 +4825,273 @@ public class VeloAiTools {
         }
     }
 
+    // ------------------------------------------------------------------
+    // velo36: sticker packs. A sticker document's attribute carries its
+    // stickerset (id/access_hash or short_name); resolving that set
+    // gives pack title/short_name and the sticker's index inside the
+    // pack, so "first sticker of pack X" is deterministic. Sets are
+    // cached per account+set-id after the first fetch.
+    // ------------------------------------------------------------------
+    private static final java.util.concurrent.ConcurrentHashMap<String,
+            TLRPC.TL_messages_stickerSet> STICKER_SET_CACHE =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
+    private static TLRPC.TL_messages_stickerSet fetchStickerSet(
+            int account, TLRPC.InputStickerSet input) {
+        if (input == null) {
+            return null;
+        }
+        String key = account + ":" + (input.id != 0
+                ? "id" + input.id : "name" + input.short_name);
+        TLRPC.TL_messages_stickerSet cached = STICKER_SET_CACHE.get(key);
+        if (cached != null) {
+            return cached;
+        }
+        try {
+            MediaDataController controller =
+                    MediaDataController.getInstance(account);
+            TLRPC.TL_messages_stickerSet local = input.id != 0
+                    ? controller.getStickerSetById(input.id)
+                    : controller.getStickerSetByName(input.short_name);
+            if (local != null && local.set != null
+                    && local.documents != null
+                    && !local.documents.isEmpty()) {
+                STICKER_SET_CACHE.put(key, local);
+                return local;
+            }
+        } catch (Throwable ignored) {
+        }
+        TLRPC.TL_messages_getStickerSet req =
+                new TLRPC.TL_messages_getStickerSet();
+        req.stickerset = input;
+        req.hash = 0;
+        SyncResult result = sendSync(account, req, 20);
+        if (result.error == null
+                && result.response instanceof TLRPC.TL_messages_stickerSet) {
+            TLRPC.TL_messages_stickerSet set =
+                    (TLRPC.TL_messages_stickerSet) result.response;
+            STICKER_SET_CACHE.put(key, set);
+            if (set.set != null) {
+                STICKER_SET_CACHE.put(
+                        account + ":id" + set.set.id, set);
+                if (set.set.short_name != null) {
+                    STICKER_SET_CACHE.put(
+                            account + ":name" + set.set.short_name, set);
+                }
+            }
+            return set;
+        }
+        return null;
+    }
+
+    /**
+     * Pack metadata JSON for one sticker document, or null when the
+     * document has no stickerset. Also records it on the media item.
+     */
+    public static JSONObject stickerPackJson(int account,
+            TLRPC.Document document, VeloAiMedia.Item item) {
+        try {
+            if (document == null || document.attributes == null) {
+                return null;
+            }
+            TLRPC.DocumentAttribute stickerAttr = null;
+            for (TLRPC.DocumentAttribute attr : document.attributes) {
+                if (attr instanceof TLRPC.TL_documentAttributeSticker) {
+                    stickerAttr = attr;
+                    break;
+                }
+            }
+            if (stickerAttr == null || stickerAttr.stickerset == null
+                    || stickerAttr.stickerset instanceof
+                            TLRPC.TL_inputStickerSetEmpty) {
+                return null;
+            }
+            TLRPC.TL_messages_stickerSet set = fetchStickerSet(
+                    account, stickerAttr.stickerset);
+            JSONObject pack = new JSONObject();
+            long packId = stickerAttr.stickerset.id;
+            String title = "";
+            String shortName = stickerAttr.stickerset.short_name == null
+                    ? "" : stickerAttr.stickerset.short_name;
+            int index = -1;
+            int count = 0;
+            if (set != null && set.set != null) {
+                packId = set.set.id;
+                title = set.set.title == null ? "" : set.set.title;
+                shortName = set.set.short_name == null
+                        ? shortName : set.set.short_name;
+                count = set.set.count;
+                if (set.documents != null) {
+                    count = Math.max(count, set.documents.size());
+                    for (int i = 0; i < set.documents.size(); i++) {
+                        if (set.documents.get(i).id == document.id) {
+                            index = i;
+                            break;
+                        }
+                    }
+                }
+            }
+            pack.put("id", packId);
+            pack.put("title", title);
+            pack.put("short_name", shortName);
+            pack.put("count", count);
+            pack.put("index", index);
+            if (item != null) {
+                VeloAiMedia.setPackInfo(item, packId, title, shortName, index);
+            }
+            return pack;
+        } catch (Throwable e) {
+            return null;
+        }
+    }
+
+    /**
+     * velo36 NEW tool: installed sticker packs in pack order, each with
+     * its stickers in pack order and stable doc<document_id> media_ids.
+     */
+    private static String listStickerPacks(JSONObject args, int account)
+            throws Exception {
+        String wanted = args.optString("pack", "").trim()
+                .toLowerCase(Locale.US);
+        int limitPacks = Math.max(1, Math.min(100,
+                args.optInt("limit_packs", 20)));
+        int limitStickers = Math.max(1, Math.min(200,
+                args.optInt("limit_stickers", 50)));
+        // Installed sets straight from the server (hash=0: never a
+        // not-modified empty answer on a cold account).
+        TLRPC.TL_messages_getAllStickers req =
+                new TLRPC.TL_messages_getAllStickers();
+        req.hash = 0;
+        SyncResult result = sendSync(account, req, 25);
+        if (result.error != null
+                || !(result.response instanceof TLRPC.TL_messages_allStickers)) {
+            return error("could not list sticker packs"
+                    + (result.error != null ? ": " + result.error.text : ""));
+        }
+        TLRPC.TL_messages_allStickers all =
+                (TLRPC.TL_messages_allStickers) result.response;
+        JSONArray packs = new JSONArray();
+        int totalPacks = 0;
+        for (TLRPC.StickerSet setInfo : all.sets) {
+            if (setInfo == null || setInfo.masks || setInfo.emojis) {
+                continue;
+            }
+            totalPacks++;
+            if (!wanted.isEmpty()) {
+                String title = setInfo.title == null ? ""
+                        : setInfo.title.toLowerCase(Locale.US);
+                String shortName = setInfo.short_name == null ? ""
+                        : setInfo.short_name.toLowerCase(Locale.US);
+                if (!title.equals(wanted) && !shortName.equals(wanted)
+                        && !title.contains(wanted)) {
+                    continue;
+                }
+            }
+            if (packs.length() >= limitPacks) {
+                continue;
+            }
+            TLRPC.TL_inputStickerSetID input =
+                    new TLRPC.TL_inputStickerSetID();
+            input.id = setInfo.id;
+            input.access_hash = setInfo.access_hash;
+            TLRPC.TL_messages_stickerSet set =
+                    fetchStickerSet(account, input);
+            JSONObject pack = new JSONObject();
+            pack.put("id", setInfo.id);
+            pack.put("title", setInfo.title == null ? "" : setInfo.title);
+            pack.put("short_name",
+                    setInfo.short_name == null ? "" : setInfo.short_name);
+            pack.put("count", setInfo.count);
+            pack.put("installed", setInfo.installed);
+            pack.put("archived", setInfo.archived);
+            pack.put("official", setInfo.official);
+            JSONArray stickers = new JSONArray();
+            if (set != null && set.documents != null) {
+                int index = 0;
+                for (TLRPC.Document document : set.documents) {
+                    if (stickers.length() >= limitStickers) {
+                        break;
+                    }
+                    VeloAiMedia.Item item = VeloAiMedia.register("sticker",
+                            VeloAiMedia.describeDocument(document), null,
+                            document, null, "");
+                    VeloAiMedia.setPackInfo(item, setInfo.id,
+                            setInfo.title, setInfo.short_name, index);
+                    JSONObject o = new JSONObject();
+                    o.put("media_id", item.id);
+                    o.put("document_id", document.id);
+                    o.put("pack_index", index);
+                    o.put("alt", VeloAiMedia.describeDocument(document));
+                    stickers.put(o);
+                    index++;
+                }
+                pack.put("count", Math.max(setInfo.count,
+                        set.documents.size()));
+            }
+            pack.put("stickers", stickers);
+            packs.put(pack);
+        }
+        JSONObject data = new JSONObject();
+        data.put("packs", packs);
+        data.put("total_packs", totalPacks);
+        data.put("note", "stickers are in pack order; the first sticker "
+                + "of a pack is stickers[0] (pack_index 0). media_id is "
+                + "stable (doc<document_id>) across calls; send with "
+                + "send_sticker{chat, media_id}");
+        return ok(data);
+    }
+
+    /**
+     * Direct server fetch of recent stickers (velo36 cold fix):
+     * MediaDataController.loadRecents is cache-first, throttled to one
+     * network load per hour, and asynchronous \u2014 on a cold account
+     * the first list_recent_stickers reported "no recent stickers"
+     * while recents existed. messages.getRecentStickers with hash=0
+     * always answers with the real list.
+     */
+    public static ArrayList<TLRPC.Document> fetchRecentStickersDirect(
+            int account) {
+        TLRPC.TL_messages_getRecentStickers req =
+                new TLRPC.TL_messages_getRecentStickers();
+        req.hash = 0;
+        req.attached = false;
+        SyncResult result = sendSync(account, req, 20);
+        if (result.error == null
+                && result.response instanceof TLRPC.TL_messages_recentStickers) {
+            return new ArrayList<>(
+                    ((TLRPC.TL_messages_recentStickers) result.response)
+                            .stickers);
+        }
+        return new ArrayList<>();
+    }
+
+    /** Direct server fetch of saved GIFs (same cold fix as stickers). */
+    public static ArrayList<TLRPC.Document> fetchSavedGifsDirect(
+            int account) {
+        TLRPC.TL_messages_getSavedGifs req =
+                new TLRPC.TL_messages_getSavedGifs();
+        req.hash = 0;
+        SyncResult result = sendSync(account, req, 20);
+        if (result.error == null
+                && result.response instanceof TLRPC.TL_messages_savedGifs) {
+            return new ArrayList<>(
+                    ((TLRPC.TL_messages_savedGifs) result.response).gifs);
+        }
+        return new ArrayList<>();
+    }
+
     private static String listRecentStickers(JSONObject args, int account) throws Exception {
         int limit = Math.max(1, Math.min(24, args.optInt("limit", 12)));
         MediaDataController controller = MediaDataController.getInstance(account);
         ArrayList<TLRPC.Document> stickers = controller.getRecentStickers(
                 MediaDataController.TYPE_IMAGE);
         if (stickers == null || stickers.isEmpty()) {
-            runOnUiAndWait(() -> controller.loadRecents(
-                    MediaDataController.TYPE_IMAGE, false, true, false), 10);
-            long deadline = System.currentTimeMillis() + 8000;
-            while ((stickers == null || stickers.isEmpty())
-                    && System.currentTimeMillis() < deadline) {
-                Thread.sleep(250);
-                stickers = controller.getRecentStickers(MediaDataController.TYPE_IMAGE);
-            }
+            // velo36: direct server fetch instead of the throttled
+            // async cache load that false-emptied on cold accounts.
+            stickers = fetchRecentStickersDirect(account);
         }
         if (stickers == null || stickers.isEmpty()) {
-            return error("no recent stickers on this account");
+            return error("no recent stickers on this account", "empty");
         }
         JSONArray list = registerDocumentsWithPreviews(account, stickers, limit);
         JSONObject data = new JSONObject();
@@ -4315,16 +5107,11 @@ public class VeloAiTools {
         MediaDataController controller = MediaDataController.getInstance(account);
         ArrayList<TLRPC.Document> gifs = controller.getRecentGifs();
         if (gifs == null || gifs.isEmpty()) {
-            runOnUiAndWait(() -> controller.loadRecents(0, true, true, false), 10);
-            long deadline = System.currentTimeMillis() + 8000;
-            while ((gifs == null || gifs.isEmpty())
-                    && System.currentTimeMillis() < deadline) {
-                Thread.sleep(250);
-                gifs = controller.getRecentGifs();
-            }
+            gifs = fetchSavedGifsDirect(account);
         }
         if (gifs == null || gifs.isEmpty()) {
-            return error("no saved GIFs on this account; use search_gifs");
+            return error("no saved GIFs on this account; use search_gifs",
+                    "empty");
         }
         JSONArray list = registerDocumentsWithPreviews(account, gifs, limit);
         JSONObject data = new JSONObject();
@@ -4335,40 +5122,86 @@ public class VeloAiTools {
         return ok(data);
     }
 
+    // velo36: GIF bot resolution and results are cached (bot per
+    // account, results per account+query for 5 minutes) so repeat
+    // searches do not re-resolve/re-query; first call is bounded by
+    // the inline-bot request timeout and reports it honestly.
+    private static final java.util.concurrent.ConcurrentHashMap<Integer,
+            TLRPC.User> GIF_BOT_CACHE =
+            new java.util.concurrent.ConcurrentHashMap<>();
+    private static final java.util.concurrent.ConcurrentHashMap<String,
+            Object[]> GIF_RESULT_CACHE =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
     private static String searchGifs(JSONObject args, int account) throws Exception {
         String query = args.getString("query");
         int limit = Math.max(1, Math.min(24, args.optInt("limit", 12)));
-        String botUsername = MessagesController.getInstance(account).gifSearchBot;
-        if (botUsername == null || botUsername.isEmpty()) {
-            botUsername = "gif";
+        String cacheKey = account + ":" + query.toLowerCase(Locale.US).trim();
+        Object[] cached = GIF_RESULT_CACHE.get(cacheKey);
+        ArrayList<TLRPC.Document> documents = null;
+        boolean fromCache = false;
+        if (cached != null
+                && System.currentTimeMillis() - (Long) cached[0] < 300000) {
+            @SuppressWarnings("unchecked")
+            ArrayList<TLRPC.Document> hit =
+                    (ArrayList<TLRPC.Document>) cached[1];
+            documents = new ArrayList<>(hit);
+            fromCache = true;
         }
-        Resolved bot = resolveChat(account, botUsername);
-        if (bot.user == null) {
-            return error("GIF search bot @" + botUsername + " not found");
-        }
-        TLRPC.TL_messages_getInlineBotResults req = new TLRPC.TL_messages_getInlineBotResults();
-        req.query = query;
-        req.bot = MessagesController.getInstance(account).getInputUser(bot.user);
-        req.offset = "";
-        req.peer = new TLRPC.TL_inputPeerEmpty();
-        SyncResult result = sendSync(account, req, 30);
-        if (result.error != null || !(result.response instanceof TLRPC.messages_BotResults)) {
-            return error("GIF search failed"
-                    + (result.error != null ? ": " + result.error.text : ""));
-        }
-        TLRPC.messages_BotResults results = (TLRPC.messages_BotResults) result.response;
-        ArrayList<TLRPC.Document> documents = new ArrayList<>();
-        for (TLRPC.BotInlineResult inline : results.results) {
-            if (inline.document != null) {
-                documents.add(inline.document);
+        if (documents == null) {
+            TLRPC.User botUser = GIF_BOT_CACHE.get(account);
+            if (botUser == null) {
+                String botUsername = MessagesController
+                        .getInstance(account).gifSearchBot;
+                if (botUsername == null || botUsername.isEmpty()) {
+                    botUsername = "gif";
+                }
+                Resolved bot = resolveChat(account, botUsername);
+                if (bot.user == null) {
+                    return error("GIF search bot @" + botUsername
+                            + " not found", "not_found");
+                }
+                botUser = bot.user;
+                GIF_BOT_CACHE.put(account, botUser);
+            }
+            TLRPC.TL_messages_getInlineBotResults req =
+                    new TLRPC.TL_messages_getInlineBotResults();
+            req.query = query;
+            req.bot = MessagesController.getInstance(account)
+                    .getInputUser(botUser);
+            req.offset = "";
+            req.peer = new TLRPC.TL_inputPeerEmpty();
+            SyncResult result = sendSync(account, req, 20);
+            if (result.error != null
+                    || !(result.response instanceof TLRPC.messages_BotResults)) {
+                String text = result.error != null
+                        ? result.error.text : "no response";
+                boolean timeout = text != null
+                        && text.toLowerCase(Locale.US).contains("timeout");
+                return error("GIF search failed: " + text,
+                        timeout ? "timeout" : "telegram_error");
+            }
+            TLRPC.messages_BotResults results =
+                    (TLRPC.messages_BotResults) result.response;
+            documents = new ArrayList<>();
+            for (TLRPC.BotInlineResult inline : results.results) {
+                if (inline.document != null) {
+                    documents.add(inline.document);
+                }
+            }
+            if (!documents.isEmpty()) {
+                GIF_RESULT_CACHE.put(cacheKey, new Object[]{
+                        System.currentTimeMillis(),
+                        new ArrayList<>(documents)});
             }
         }
         if (documents.isEmpty()) {
-            return error("no GIFs found for \"" + query + "\"");
+            return error("no GIFs found for \"" + query + "\"", "empty");
         }
         JSONArray list = registerDocumentsWithPreviews(account, documents, limit);
         JSONObject data = new JSONObject();
         data.put("gifs", list);
+        data.put("cached", fromCache);
         data.put("note", "each preview image is labelled with its media_id; "
                 + "preview:false means a gray placeholder (do not judge that item by its image); "
                 + "send one with send_gif + media_id");

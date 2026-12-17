@@ -294,7 +294,53 @@ public class VeloAiController {
      * directly). Returns null for a protected FLAG_SECURE screen or when
      * no window is open.
      */
+    // velo36: outcome of the last capture, for honest screen_state.
+    private static volatile boolean lastScreenshotBlack;
+    private static volatile int lastScreenshotAttempts;
+
+    public static boolean lastScreenshotBlack() {
+        return lastScreenshotBlack;
+    }
+
+    public static int lastScreenshotAttempts() {
+        return lastScreenshotAttempts;
+    }
+
     public File captureFreshScreenshot() {
+        // velo36: a fully black frame (window not yet drawn, app just
+        // foregrounded, display waking) is retried with a short wait
+        // instead of being delivered as a successful screenshot. If
+        // every attempt is black the last frame is still returned,
+        // flagged via lastScreenshotBlack() so callers report the real
+        // screen_state instead of pretending.
+        File shot = null;
+        lastScreenshotBlack = false;
+        lastScreenshotAttempts = 0;
+        for (int attempt = 0; attempt < 4; attempt++) {
+            lastScreenshotAttempts++;
+            shot = captureFreshScreenshotOnce();
+            if (shot == null) {
+                return null;
+            }
+            if (!isBlackImageFile(shot)) {
+                lastScreenshotBlack = false;
+                return shot;
+            }
+            lastScreenshotBlack = true;
+            if (Looper.myLooper() == Looper.getMainLooper()) {
+                break;
+            }
+            try {
+                Thread.sleep(400);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                break;
+            }
+        }
+        return shot;
+    }
+
+    private File captureFreshScreenshotOnce() {
         if (Looper.myLooper() == Looper.getMainLooper()) {
             return captureCurrentScreen();
         }
@@ -316,6 +362,40 @@ public class VeloAiController {
             return null;
         }
         return captured.get();
+    }
+
+    /** True when every sampled pixel is (near) black. */
+    private static boolean isBlackImageFile(File file) {
+        try {
+            android.graphics.BitmapFactory.Options options =
+                    new android.graphics.BitmapFactory.Options();
+            options.inSampleSize = 8;
+            Bitmap bitmap = android.graphics.BitmapFactory
+                    .decodeFile(file.getAbsolutePath(), options);
+            if (bitmap == null) {
+                return false;
+            }
+            try {
+                int stepX = Math.max(1, bitmap.getWidth() / 24);
+                int stepY = Math.max(1, bitmap.getHeight() / 24);
+                for (int y = 0; y < bitmap.getHeight(); y += stepY) {
+                    for (int x = 0; x < bitmap.getWidth(); x += stepX) {
+                        int pixel = bitmap.getPixel(x, y);
+                        int r = (pixel >> 16) & 0xFF;
+                        int g = (pixel >> 8) & 0xFF;
+                        int b = pixel & 0xFF;
+                        if (r > 12 || g > 12 || b > 12) {
+                            return false;
+                        }
+                    }
+                }
+                return true;
+            } finally {
+                bitmap.recycle();
+            }
+        } catch (Throwable e) {
+            return false;
+        }
     }
 
     /** Queues an image for the model to look at after the current tool round. */

@@ -77,19 +77,56 @@ public class VeloAiUi {
     // Public API (agent thread)
     // ------------------------------------------------------------------
 
-    /** Dumps the current screen's visible elements as JSON. */
+    /**
+     * Dumps the current screen's visible elements as JSON.
+     * velo36: an intermittent 0-element dump (window not yet drawn /
+     * app just foregrounded) is retried a few times with a short wait
+     * instead of being reported as an empty screen; the result always
+     * carries screen_state so a genuinely empty/not-drawn window is
+     * honest, never faked.
+     */
     public static JSONObject dumpScreen(int maxElements) throws Exception {
         final int cap = maxElements <= 0 ? MAX_ELEMENTS
                 : Math.min(maxElements, 250);
-        return runUi(() -> {
-            VeloAiBubble.dismissPopup();
-            List<El> elements = collectElements();
-            lastElements = elements;
-            JSONObject screen = screenJson(elements, cap);
-            lastSignature = signatureOf(elements);
-            screen.put("signature", lastSignature);
-            return screen;
-        });
+        JSONObject screen = null;
+        int attempts = 0;
+        for (int attempt = 0; attempt < 4; attempt++) {
+            attempts++;
+            screen = runUi(() -> {
+                VeloAiBubble.dismissPopup();
+                List<El> elements = collectElements();
+                lastElements = elements;
+                JSONObject json = screenJson(elements, cap);
+                lastSignature = signatureOf(elements);
+                json.put("signature", lastSignature);
+                return json;
+            });
+            if (screen.optInt("elements_total", 0) > 0
+                    || Looper.myLooper() == Looper.getMainLooper()) {
+                break;
+            }
+            try {
+                Thread.sleep(350);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                break;
+            }
+        }
+        if (screen != null) {
+            screen.put("attempts", attempts);
+            if (screen.optInt("elements_total", 0) == 0) {
+                screen.put("screen_state", screen.optBoolean("window_open", false)
+                        ? "window_not_drawn" : "no_window");
+                screen.put("screen_note", "no UI elements could be read "
+                        + "after " + attempts + " attempts; the app "
+                        + "window is not drawn yet (background, just "
+                        + "foregrounded, or display off). Retry, or use "
+                        + "wake_screen=true if the display may be off");
+            } else {
+                screen.put("screen_state", "drawn");
+            }
+        }
+        return screen;
     }
 
     /**
@@ -441,6 +478,9 @@ public class VeloAiUi {
         }
         screen.put("elements", array);
         screen.put("elements_total", elements.size());
+        screen.put("window_open", activity != null
+                && activity.getWindow() != null
+                && !activity.isFinishing());
         screen.put("windows", Math.max(1, lastRootsCount));
         screen.put("all_windows_readable", lastRootsReadable);
         if (!lastRootsReadable) {
