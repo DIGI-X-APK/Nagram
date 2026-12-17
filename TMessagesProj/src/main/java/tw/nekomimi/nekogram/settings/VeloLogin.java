@@ -1224,12 +1224,16 @@ public class VeloLogin {
         }
     }
 
-    private static JSONObject error(String errorCode, String message)
-            throws Exception {
+    private static JSONObject error(String errorCode, String message) {
         JSONObject out = new JSONObject();
-        out.put("ok", false);
-        out.put("error", message);
-        out.put("code", errorCode);
+        try {
+            out.put("ok", false);
+            out.put("error", message);
+            out.put("code", errorCode);
+        } catch (Exception ignored) {
+            // String puts cannot fail; keep error() throw-free so the
+            // top-level catch in call() can always report.
+        }
         return out;
     }
 
