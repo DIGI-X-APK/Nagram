@@ -39,6 +39,7 @@ idea {
 
 def verName = APP_VERSION_NAME + "-velo40"
 def verCode = 1302
+def buildClones = verName.contains("velo40")
 
 
 def officialVer = APP_VERSION_NAME
@@ -307,9 +308,8 @@ android {
     // ONLY while verName is velo40, so the next main release (velo41+)
     // builds the main app alone again. To rebuild clones later, widen
     // buildClones below.
-    def buildClones = verName.contains("velo40")
     productFlavors {
-        main {
+        velo {
             dimension "version"
         }
         clone2 {
