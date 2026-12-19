@@ -4,6 +4,7 @@ import android.content.Context;
 import android.content.SharedPreferences;
 
 import org.telegram.messenger.ApplicationLoader;
+import org.telegram.messenger.BuildConfig;
 
 import java.security.SecureRandom;
 
@@ -176,7 +177,7 @@ public class VeloAiConfig {
     // app-private preferences; it is never hardcoded or committed.
     // ------------------------------------------------------------------
 
-    public static final int MCP_PORT = 9010;
+    public static final int MCP_PORT = BuildConfig.VELO_MCP_PORT; // main 9010, clones 9012..9016
 
     /** MCP server on/off (default OFF; the user turns it on in settings). */
     public static boolean isMcpEnabled() {

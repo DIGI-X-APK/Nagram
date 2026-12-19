@@ -37,18 +37,36 @@ def get_caption() -> str:
         return "Test version, " + f.read().strip()
 
 
+def find_all_apks() -> list[Path]:
+    apks = []
+    for dir in artifacts_path.glob("*"):
+        if dir.is_dir():
+            apks.extend(dir.glob("*.apk"))
+    # Main app first, then clones VeloGram2..6, arm64 before armeabi.
+    return sorted(apks, key=lambda a: (not a.name.startswith("VeloGram-v"),
+                                       a.name))
+
+
 def get_document() -> list["InputMediaDocument"]:
     documents = []
-    abis = ["arm64-v8a", "armeabi-v7a"]
-    for abi in abis:
-        if apk := find_apk(abi):
-            documents.append(
-                InputMediaDocument(
-                    media=str(apk),
-                    thumb=get_thumb(),
-                )
+    for apk in find_all_apks():
+        documents.append(
+            InputMediaDocument(
+                media=str(apk),
+                thumb=get_thumb(),
             )
+        )
     caption = get_caption()
+    if len(documents) > 1:
+        # Clone build: label every APK so they are not confused.
+        lines = ["VeloGram + clones (install beside each other):"]
+        for apk in find_all_apks():
+            name = apk.name.split("-v")[0]
+            port = 9010
+            if name != "VeloGram":
+                port = 9010 + int(name.replace("VeloGram", ""))
+            lines.append(f"{name} - MCP port {port}")
+        caption = "\n".join(lines)
     if caption and documents:
         documents[-1].caption = caption
     return documents
@@ -63,7 +81,8 @@ def get_timestamp() -> int:
 
 
 def get_version() -> tuple[str, int]:
-    apk = find_apk("arm64-v8a") or find_apk("armeabi-v7a")
+    apks = find_all_apks()
+    apk = apks[0] if apks else None
     if apk is None:
         raise FileNotFoundError("No supported APK found")
     return read_apk_version(apk)
@@ -124,12 +143,12 @@ async def edit_metadata_msg(
         json_dict = {"gcm": {}, "nogcm": {}}
     version_name, version_code = get_version()
     abis = ["gcm", "nogcm"]
+    # Documents are ordered main-first (see find_all_apks); the updater
+    # metadata must only ever point at the main app APK.
     if not isinstance(msg, list):
         v8a, v7a = msg.id, msg.id
-    elif len(msg) == 1:
-        v8a, v7a = msg[0].id, msg[0].id
     else:
-        v8a, v7a = msg[0].id, msg[1].id
+        v8a, v7a = msg[0].id, msg[0].id
     for abi in abis:
         json_dict[abi] = {"armeabi-v7a": v7a, "arm64-v8a": v8a}
     json_dict["version"] = f"{version_name} ({version_code})"

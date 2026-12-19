@@ -218,6 +218,8 @@ android {
             appHash = properties.getProperty("TELEGRAM_APP_HASH") ?: System.getenv("TELEGRAM_APP_HASH") ?: appHash
         }
 
+        manifestPlaceholders = [appLabel: "VeloGram"]
+        buildConfigField "int", "VELO_MCP_PORT", "9010"
         buildConfigField "String", "BUILD_VERSION_STRING", "\"" + verName + "\""
         buildConfigField "long", "BUILD_TIMESTAMP", APP_BUILD_TIMESTAMP + ""
         buildConfigField "String", "OFFICIAL_VERSION", "\"" + officialVer + "\""
@@ -299,6 +301,64 @@ android {
 
     flavorDimensions "version"
 
+    // VeloGram clones (2026-12-19, Danial's order): VeloGram 2..6 install
+    // beside the main app, each with its own applicationId, launcher label
+    // and MCP port (main 9010, clones 9012..9016). Clone variants build
+    // ONLY while verName is velo40, so the next main release (velo41+)
+    // builds the main app alone again. To rebuild clones later, widen
+    // buildClones below.
+    def buildClones = verName.contains("velo40")
+    productFlavors {
+        main {
+            dimension "version"
+        }
+        clone2 {
+            dimension "version"
+            applicationId "com.velogram.nagram100.c2"
+            versionName verName + "-c2"
+            versionCode 1402
+            manifestPlaceholders = [appLabel: "VeloGram 2"]
+            buildConfigField "int", "VELO_MCP_PORT", "9012"
+        }
+        clone3 {
+            dimension "version"
+            applicationId "com.velogram.nagram100.c3"
+            versionName verName + "-c3"
+            versionCode 1403
+            manifestPlaceholders = [appLabel: "VeloGram 3"]
+            buildConfigField "int", "VELO_MCP_PORT", "9013"
+        }
+        clone4 {
+            dimension "version"
+            applicationId "com.velogram.nagram100.c4"
+            versionName verName + "-c4"
+            versionCode 1404
+            manifestPlaceholders = [appLabel: "VeloGram 4"]
+            buildConfigField "int", "VELO_MCP_PORT", "9014"
+        }
+        clone5 {
+            dimension "version"
+            applicationId "com.velogram.nagram100.c5"
+            versionName verName + "-c5"
+            versionCode 1405
+            manifestPlaceholders = [appLabel: "VeloGram 5"]
+            buildConfigField "int", "VELO_MCP_PORT", "9015"
+        }
+        clone6 {
+            dimension "version"
+            applicationId "com.velogram.nagram100.c6"
+            versionName verName + "-c6"
+            versionCode 1406
+            manifestPlaceholders = [appLabel: "VeloGram 6"]
+            buildConfigField "int", "VELO_MCP_PORT", "9016"
+        }
+    }
+    variantFilter { variant ->
+        if (!buildClones && variant.flavors.any { it.name.startsWith("clone") }) {
+            setIgnore(true)
+        }
+    }
+
     packagingOptions {
         jniLibs {
             excludes += ['/fabric/**', '/META-INF/native-image/**']
@@ -329,7 +389,7 @@ android {
 
     applicationVariants.configureEach { variant ->
         variant.outputs.configureEach { output ->
-            String gramName = "VeloGram"
+            String gramName = variant.flavorName.startsWith("clone") ? "VeloGram" + variant.flavorName.substring(5) : "VeloGram"
             String first = String.format("%s-v%s(%s)", gramName, versionName, versionCode)
             String name = outputFileName.replace("TMessagesProj", first)
             name = name.replace("-release", "")
