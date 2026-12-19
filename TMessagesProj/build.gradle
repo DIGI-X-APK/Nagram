@@ -393,11 +393,38 @@ android {
             String first = String.format("%s-v%s(%s)", gramName, versionName, versionCode)
             String name = outputFileName.replace("TMessagesProj", first)
             name = name.replace("-release", "")
+            if (variant.flavorName.startsWith("clone")) {
+                // The CI workflow finds the main APK with '*arm64-v8a*.apk'
+                // and breaks on multiple matches; clones use 'arm64'.
+                name = name.replace("arm64-v8a", "arm64")
+            }
             outputFileName = name
         }
     }
 
     namespace "org.telegram.messenger"
+}
+
+// Clone APKs land in their own flavor dirs; CI uploads only the main
+// flavor dir, so copy clones beside the main APK after assembleRelease.
+tasks.matching { it.name == "assembleRelease" }.configureEach {
+    doLast {
+        def apkRoot = layout.buildDirectory.dir("outputs/apk").get().asFile
+        def mainDir = new File(apkRoot, "velo/release")
+        if (mainDir.isDirectory()) {
+            apkRoot.eachDir { flavorDir ->
+                if (flavorDir.name.startsWith("clone")) {
+                    new File(flavorDir, "release").listFiles()?.each { apk ->
+                        if (apk.name.endsWith(".apk")) {
+                            java.nio.file.Files.copy(apk.toPath(),
+                                new File(mainDir, apk.name).toPath(),
+                                java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 dependencies {
